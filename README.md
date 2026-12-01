@@ -55,42 +55,67 @@ into the MCP server's image, add this line to your deriva-docker env
 file (typically `~/.deriva-docker/env/localhost.env`):
 
 ```bash
-DERIVA_MCP_EXTRA_PACKAGES="deriva-ml-mcp-plugin@git+https://github.com/informatics-isi-edu/deriva-ml-mcp.git@main deriva-ml@git+https://github.com/informatics-isi-edu/deriva-ml.git@main deriva@git+https://github.com/informatics-isi-edu/deriva-py@deriva-ml"
+DERIVA_MCP_EXTRA_PACKAGES="deriva-ml@git+https://github.com/informatics-isi-edu/deriva-ml.git@main deriva-ml-mcp-plugin@git+https://github.com/informatics-isi-edu/deriva-ml-mcp-plugin.git@main"
 ```
 
-The three packages pin against `main` (or a working branch for
-`deriva-py`) so each rebuild picks up the latest commits. Pin to a
-specific tag/commit for reproducible deployments.
+Both packages come from git because neither is current on PyPI, and
+the image installs them with `uv pip install --no-sources`, which
+ignores this repo's `[tool.uv.sources]`. Do **not** add a `deriva`
+(deriva-py) entry: `deriva-ml` pins deriva-py by commit SHA in its own
+dependencies, and a second URL for the same package fails the build
+with "Requirements contain conflicting URLs for package `deriva`".
+Both entries track `main`, so each rebuild picks up the latest
+commits; pin to a tag or commit for reproducible deployments.
 
 The plugin's entry-point name (set in `pyproject.toml` under
-`[project.entry-points."deriva_mcp.plugins"]`) is **`deriva-ml-mcp-plugin`** --
-deliberately the same as the PyPI package name so the deriva-docker
-default config (`mcp/config/deriva-mcp.env`,
-`DERIVA_MCP_PLUGIN_ALLOWLIST=facebase,deriva-ml-mcp-plugin`) loads the
-plugin out of the box, no override needed.
+`[project.entry-points."deriva_mcp.plugins"]`) is **`deriva-ml`**. It
+must appear in `DERIVA_MCP_PLUGIN_ALLOWLIST` in deriva-docker's
+`deriva/mcp/config/deriva-mcp.env`, for example
+`DERIVA_MCP_PLUGIN_ALLOWLIST=facebase,deriva-ml`.
 
 The same config file sets `DERIVA_MCP_DISABLE_MUTATING_TOOLS=false`,
 so the server runs in mutable mode -- write tools (`create_dataset`,
-`add_dataset_members`, `start_execution`, etc.) are exposed.
+`add_dataset_members`, etc.) are exposed.
 
-Confirm both on startup by grepping the container log for:
+The MCP container logs to deriva-docker's syslog container, not to
+`docker logs`. Confirm both settings on startup with:
+
+```bash
+docker exec deriva-logging grep -E "Mutating tools|Loaded plugin" /var/log/shared/deriva-mcp.log
+```
+
+which should show:
 
 ```
 INFO ... Mutating tools are ENABLED (DERIVA_MCP_DISABLE_MUTATING_TOOLS=false).
-INFO ... Loaded plugin: deriva-ml-mcp-plugin (deriva_ml_mcp_plugin.plugin:register)
+INFO ... Loaded plugin: deriva-ml (deriva_ml_mcp_plugin.plugin:register)
 ```
 
-To pick up new commits, rebuild and restart the MCP service:
+Use the `deriva-mcp` service, which runs the code baked into the
+image. deriva-docker's `deriva-mcp-test` variant also bind-mounts a
+live `deriva-mcp-core/src` checkout from the directory above your
+deriva-docker checkout; use it only if that checkout exists. If your
+env file's `COMPOSE_PROFILES` lists `deriva-mcp-test` and
+`deriva-chatbot-test`, change them to `deriva-mcp` and
+`deriva-chatbot` before running `docker compose up`.
+
+To pick up new commits, rebuild and restart the MCP service from the
+deriva-docker compose directory (`deriva-docker/deriva`):
 
 ```bash
-docker-compose --env-file ~/.deriva-docker/env/localhost.env down deriva-mcp-test
-docker-compose --env-file ~/.deriva-docker/env/localhost.env build deriva-mcp-test --no-cache
-docker-compose --env-file ~/.deriva-docker/env/localhost.env up -d deriva-mcp-test
+docker compose --env-file ~/.deriva-docker/env/localhost.env down deriva-mcp
+docker compose --env-file ~/.deriva-docker/env/localhost.env build deriva-mcp --no-cache
+docker compose --env-file ~/.deriva-docker/env/localhost.env up -d deriva-mcp
 ```
 
+`--no-cache` is required: the package list does not change between
+rebuilds, so Docker would otherwise reuse the cached install layer and
+the new commits would not land.
+
 The `scripts/rebuild-deriva-docker-mcp.sh` helper in this repo wraps
-those three commands. Its first argument selects which MCP-server
-**target** to (re)build:
+those three commands and can be run from anywhere (it `cd`s into
+`$DERIVA_DOCKER_DIR`, default `~/GitHub/deriva-docker/deriva`). Its
+first argument selects which MCP-server **target** to (re)build:
 
 - `localhost` &rarr; `~/.deriva-docker/env/localhost.env` --- the
   deriva-ml plugin only, authenticating against the in-container
@@ -98,17 +123,18 @@ those three commands. Its first argument selects which MCP-server
 - `eye-ai` &rarr; `~/.deriva-docker/env/eye-ai.env` --- the eye-ai
   **and** deriva-ml plugins, authenticating against `dev.eye-ai.org`.
 
-Both targets rebuild the same shared `deriva-mcp-test` service; they
-differ only in the MCP package set and the auth host. From a
-deriva-docker checkout (where `docker-compose.yml` lives):
+Both targets rebuild the same `deriva-mcp` service; they differ only
+in the MCP package set and the auth host. Set
+`DERIVA_MCP_SERVICE=deriva-mcp-test` to rebuild the live-source
+variant instead.
 
 ```bash
 # Default target is localhost:
-/path/to/deriva-ml-mcp/scripts/rebuild-deriva-docker-mcp.sh
+/path/to/deriva-ml-mcp-plugin/scripts/rebuild-deriva-docker-mcp.sh
 # Rebuild the eye-ai target instead:
-/path/to/deriva-ml-mcp/scripts/rebuild-deriva-docker-mcp.sh eye-ai
+/path/to/deriva-ml-mcp-plugin/scripts/rebuild-deriva-docker-mcp.sh eye-ai
 # Or pass a path to a non-default env file directly:
-/path/to/deriva-ml-mcp/scripts/rebuild-deriva-docker-mcp.sh /path/to/env
+/path/to/deriva-ml-mcp-plugin/scripts/rebuild-deriva-docker-mcp.sh /path/to/env
 ```
 
 ### Connecting Claude Code to the dockerized server
