@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild and restart the deriva-mcp-test container in a deriva-docker
+# Rebuild and restart the deriva-mcp container in a deriva-docker
 # deployment, picking up new DERIVA_MCP_EXTRA_PACKAGES versions.
 #
 # Usage:
@@ -10,8 +10,13 @@
 #                  only; auths against the in-container keycloak)
 #   eye-ai     ->  ~/.deriva-docker/env/eye-ai.env     (eye-ai + deriva-ml
 #                  plugins; auths against dev.eye-ai.org)
-# Both targets rebuild the same shared deriva-mcp-test service -- they
-# differ only in the MCP package set and the auth host. Default: localhost.
+# Both targets rebuild the same shared deriva-mcp service -- they differ
+# only in the MCP package set and the auth host. Default: localhost.
+#
+# The service defaults to deriva-mcp, which runs the code baked into the
+# image. Set DERIVA_MCP_SERVICE=deriva-mcp-test for deriva-docker's
+# live-source variant; it bind-mounts a deriva-mcp-core checkout from
+# <deriva-docker's parent>/deriva-mcp-core/src, which must exist.
 #
 # A first argument that looks like a path (contains '/' or ends in '.env')
 # is used verbatim as the env file instead, preserving direct-path usage.
@@ -53,7 +58,7 @@ else
     ENV_FILE="$ENV_DIR/$TARGET.env"
 fi
 
-SERVICE="${DERIVA_MCP_SERVICE:-deriva-mcp-test}"
+SERVICE="${DERIVA_MCP_SERVICE:-deriva-mcp}"
 DERIVA_DOCKER_DIR="${DERIVA_DOCKER_DIR:-$HOME/GitHub/deriva-docker/deriva}"
 
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -74,13 +79,15 @@ cd "$DERIVA_DOCKER_DIR"
 echo ">>> Working from: $DERIVA_DOCKER_DIR"
 
 echo ">>> Stopping $SERVICE..."
-docker-compose --env-file "$ENV_FILE" down "$SERVICE"
+docker compose --env-file "$ENV_FILE" down "$SERVICE"
 
 echo ">>> Rebuilding $SERVICE (--no-cache; picks up new DERIVA_MCP_EXTRA_PACKAGES)..."
-docker-compose --env-file "$ENV_FILE" build "$SERVICE" --no-cache
+docker compose --env-file "$ENV_FILE" build "$SERVICE" --no-cache
 
 echo ">>> Starting $SERVICE..."
-docker-compose --env-file "$ENV_FILE" up -d "$SERVICE"
+docker compose --env-file "$ENV_FILE" up -d "$SERVICE"
 
+# The service logs to the deriva-logging syslog container, not to
+# `docker logs`, so point at the shared log file instead.
 echo ">>> Done. Tail the logs with:"
-echo "    docker-compose --env-file $ENV_FILE logs -f $SERVICE"
+echo "    docker exec deriva-logging tail -f /var/log/shared/$SERVICE.log"

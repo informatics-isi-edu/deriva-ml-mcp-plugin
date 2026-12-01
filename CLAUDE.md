@@ -675,40 +675,41 @@ baseline rather than the deleted pre-consolidation tags.
 
 ## Running Under Docker (deriva-docker)
 
-The plugin is loaded into the `deriva-mcp-test` service of a `deriva-docker`
+The plugin is installed into the `deriva-mcp` service of a `deriva-docker`
 deployment via the `DERIVA_MCP_EXTRA_PACKAGES` env var (set in the env file,
-typically `~/.deriva-docker/env/localhost.env`). The package list must
-include the **deriva-py `deriva-ml` branch** explicitly — `pip` inside the
-container does not honor this repo's `[tool.uv] override-dependencies`, so
-without that explicit pin pip resolves the conflict between
-`deriva-mcp-core`'s `@master` pin and `deriva-ml`'s `@deriva-ml` pin and
-fails. The README's `DERIVA_MCP_EXTRA_PACKAGES` value documents the
-correct three-package incantation.
+typically `~/.deriva-docker/env/localhost.env`). The README's "Docker
+(deriva-docker)" section is the full recipe; the gotchas:
 
-To pick up new versions of any of those packages (or any code change in
-this repo when installed `@main`), rebuild and restart the service from
-inside a `deriva-docker` checkout (where `docker-compose.yml` lives):
+- **Two packages, both from git:** `deriva-ml@git+...deriva-ml.git@main`
+  and `deriva-ml-mcp-plugin@git+...deriva-ml-mcp-plugin.git@main`. Neither
+  is current on PyPI, and the image installs with
+  `uv pip install --no-sources`, so this repo's `[tool.uv.sources]` is
+  ignored.
+- **Never add a `deriva` (deriva-py) entry.** `deriva-ml` pins deriva-py by
+  commit SHA in its dependencies; a second URL for `deriva` fails the build
+  with "Requirements contain conflicting URLs for package `deriva`".
+- **Entry-point name is `deriva-ml`** — that is the token
+  `DERIVA_MCP_PLUGIN_ALLOWLIST` (in deriva-docker's
+  `deriva/mcp/config/deriva-mcp.env`) must contain.
+- **Use `deriva-mcp`, not `deriva-mcp-test`.** The `-test` variant
+  bind-mounts `<deriva-docker's parent>/deriva-mcp-core/src`; in this
+  workspace layout that path does not exist, so the mount is an empty dir.
+- **Rebuild with `--no-cache`.** The package list is unchanged between
+  rebuilds, so a cached build reuses the old install layer and new commits
+  on `main` silently don't land.
+- **Logs go to syslog, not `docker logs`:**
+  `docker exec deriva-logging tail -f /var/log/shared/deriva-mcp.log`.
+  A healthy start logs `Loaded plugin: deriva-ml`.
 
-```bash
-docker-compose --env-file ~/.deriva-docker/env/localhost.env down deriva-mcp-test
-docker-compose --env-file ~/.deriva-docker/env/localhost.env build deriva-mcp-test --no-cache
-docker-compose --env-file ~/.deriva-docker/env/localhost.env up -d deriva-mcp-test
-```
-
-`--no-cache` is required — without it, pip's resolver reuses the cached
-wheel layer and your version bump silently doesn't land.
-
-`scripts/rebuild-deriva-docker-mcp.sh` in this repo wraps those three
-commands. Its first argument selects an MCP-server **target**:
+`scripts/rebuild-deriva-docker-mcp.sh` wraps the down / `build --no-cache`
+/ up cycle. Its first argument selects an MCP-server **target**:
 `localhost` (deriva-ml plugin only, auths against the in-container
 keycloak → `~/.deriva-docker/env/localhost.env`) or `eye-ai` (eye-ai +
 deriva-ml plugins, auths against `dev.eye-ai.org` →
-`~/.deriva-docker/env/eye-ai.env`). Default is `localhost`. Both
-targets rebuild the same shared `deriva-mcp-test` service and differ
-only in the MCP package set + auth host. A first argument that looks
-like a path (contains `/` or ends in `.env`) is still honored verbatim.
-The README has the full README context (env-var format, pre-release status
-note). When `deriva-docker` ships final support for this plugin, the
+`~/.deriva-docker/env/eye-ai.env`). Default is `localhost`. A first
+argument that looks like a path (contains `/` or ends in `.env`) is used
+verbatim. `DERIVA_MCP_SERVICE` overrides the service (default
+`deriva-mcp`). When `deriva-docker` ships final support for this plugin, the
 helper script and this section will be replaced by the canonical
 deriva-docker workflow.
 
