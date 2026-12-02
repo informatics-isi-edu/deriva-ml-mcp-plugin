@@ -33,6 +33,7 @@ from deriva_mcp_core.telemetry import audit_event
 
 from deriva_ml_mcp_plugin._helpers import _error_envelope
 from deriva_ml_mcp_plugin._response_models import CreateVocabularyResponse
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.ml_context import get_ml
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_create_vocabulary(
         hostname: str,
         catalog_id: str,

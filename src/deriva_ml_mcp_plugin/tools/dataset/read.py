@@ -62,6 +62,7 @@ from deriva_ml_mcp_plugin._response_models import (
     DatasetVersionEntry,
     PreflightCountResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
@@ -251,7 +252,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_datasets(
         hostname: str,
         catalog_id: str,
@@ -418,7 +419,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_dataset(
         hostname: str,
         catalog_id: str,
@@ -515,7 +516,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_dataset_members(
         hostname: str,
         catalog_id: str,
@@ -650,7 +651,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_dataset_relations(
         hostname: str,
         catalog_id: str,
@@ -771,7 +772,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_dataset_element_types(
         hostname: str,
         catalog_id: str,
@@ -823,7 +824,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_datasets_referencing(
         hostname: str,
         catalog_id: str,
@@ -889,7 +890,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_bag_info(
         hostname: str,
         catalog_id: str,
@@ -956,7 +957,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_dataset_spec(
         hostname: str,
         catalog_id: str,
@@ -1014,7 +1015,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_validate_dataset_specs(
         hostname: str,
         catalog_id: str,
@@ -1082,7 +1083,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_validate_execution_configuration(
         hostname: str,
         catalog_id: str,
@@ -1164,7 +1165,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_validate_config_file(
         hostname: str,
         catalog_id: str,
@@ -1244,7 +1245,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_bootstrap_config(
         hostname: str,
         catalog_id: str,

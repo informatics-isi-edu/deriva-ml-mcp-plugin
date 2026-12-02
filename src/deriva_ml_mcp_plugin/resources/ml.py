@@ -16,7 +16,7 @@ Resources differ from tools in three respects:
    paginated tool when the cap is hit.
 3. **Convenience aggregation.** Detail resources may bundle data that
    would otherwise be several tool calls into one payload (see
-   ``ml/dataset/{rid}`` and ``ml/execution/{rid}``).
+   ``deriva-ml/dataset/{rid}`` and ``deriva-ml/execution/{rid}``).
 
 Resources registered:
 
@@ -226,7 +226,7 @@ def _list_schema_asset_tables_impl(ml: Any, schema: str) -> AssetTablesInSchemaR
     Asset rows are not enumerated -- catalog asset tables can carry
     millions of rows, and counting them would require materializing
     every row through ``ml.list_assets``. The
-    ``ml/assets/{schema}/{asset_table}`` resource carries
+    ``deriva-ml/assets/{schema}/{asset_table}`` resource carries
     ``truncated`` / ``next_after_rid`` so callers learn "this table is
     huge" the moment they fetch the snapshot.
 
@@ -383,9 +383,10 @@ def register(ctx: PluginContext) -> None:
         Same content as the ``deriva_ml_primer`` MCP prompt and tool --
         exposed here as a resource so clients that consume the primer as
         resource content (e.g. the deriva-mcp-ui chatbot's first-turn
-        assembly) get the identical text. Composes the concepts and
-        getting-started guide bodies plus a one-line manifest of the
-        generic-catalog tier-1 guides.
+        assembly) get the identical text: a compact operating contract
+        plus a manifest of the on-demand guides (``deriva_ml_concepts``,
+        ``deriva_ml_getting_started`` and core's tier-1 guides), each
+        fetched with ``deriva_ml_get_guide``.
         """
         return _render_primer()
 
@@ -837,7 +838,7 @@ def register(ctx: PluginContext) -> None:
         non-existent schema returns an error envelope.
 
         For row-level access, use
-        ``ml/assets/{schema}/{asset_table}`` (snapshot, capped at
+        ``deriva-ml/assets/{schema}/{asset_table}`` (snapshot, capped at
         1000 rows) or ``deriva_ml_list_assets`` (paginated tool).
         """
         try:
@@ -910,7 +911,7 @@ def register(ctx: PluginContext) -> None:
         envelope.
 
         For full term contents, use
-        ``ml/vocabularies/{schema}/{vocab_name}``.
+        ``deriva-ml/vocabularies/{schema}/{vocab_name}``.
         """
         try:
             with deriva_call():

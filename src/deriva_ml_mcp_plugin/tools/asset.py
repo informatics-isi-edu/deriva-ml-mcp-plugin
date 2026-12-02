@@ -83,6 +83,7 @@ from deriva_ml_mcp_plugin._response_models import (
     PreflightCountResponse,
     UpdateAssetResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.ml_context import get_ml
 
 if TYPE_CHECKING:
@@ -237,7 +238,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_assets(
         hostname: str,
         catalog_id: str,
@@ -248,9 +249,11 @@ def register(ctx: PluginContext) -> None:
     ) -> str:
         """List the rows in one asset table, with cursor pagination.
 
-        Use this when you know WHICH asset table to read. To search by
-        an identifying value (filename, MD5, URL, or Asset_Type term)
-        across tables, use ``deriva_ml_find_assets`` instead.
+        Use this when you know WHICH asset table to read. To find assets
+        by ``Asset_Type`` term across all asset tables, use
+        ``deriva_ml_find_assets`` instead. Neither tool matches a
+        filename, MD5 or URL: for that, query the asset table with core
+        ``get_entities`` / ``query_attribute``.
 
         See ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.
 
@@ -340,7 +343,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_assets(
         hostname: str,
         catalog_id: str,
@@ -495,7 +498,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_lookup_asset(
         hostname: str,
         catalog_id: str,
@@ -570,7 +573,7 @@ def register(ctx: PluginContext) -> None:
     # failures through _error_envelope.
     # ------------------------------------------------------------------
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True, idempotent=True)
     async def deriva_ml_update_asset(
         hostname: str,
         catalog_id: str,
@@ -701,7 +704,7 @@ def register(ctx: PluginContext) -> None:
                 },
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_create_asset_table(
         hostname: str,
         catalog_id: str,

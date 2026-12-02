@@ -94,3 +94,21 @@ async def test_server_rejects_unknown_arc_before_plugin_runs(mcp: McpTestClient)
     )
     assert result.isError
     assert "ancestry" in result.content[0].text
+
+
+async def test_served_tools_carry_param_descriptions_and_annotations(mcp: McpTestClient) -> None:
+    """Over the wire, every plugin tool parameter has a schema description,
+    every plugin tool has annotations, and mutating tools say whether they
+    are destructive (``ml_tool`` sets these; this checks they survive core's
+    wrapper and FastMCP's schema generation)."""
+    tools = await mcp.session.list_tools()
+    plugin_tools = [t for t in tools.tools if t.name.startswith("deriva_ml_")]
+    assert plugin_tools
+    for tool in plugin_tools:
+        for pname, prop in tool.inputSchema.get("properties", {}).items():
+            assert prop.get("description"), f"{tool.name}.{pname} has no schema description"
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.readOnlyHint is not None, tool.name
+        if tool.annotations.readOnlyHint is False:
+            assert tool.annotations.destructiveHint is not None, tool.name
+        assert "Args:" not in (tool.description or ""), tool.name

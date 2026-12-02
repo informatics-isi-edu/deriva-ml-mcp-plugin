@@ -68,6 +68,7 @@ from deriva_ml_mcp_plugin._response_models import (
     MultirunStatusResponse,
     PreflightCountResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
@@ -337,10 +338,9 @@ def _list_executions_impl(
     Args:
         ml: A connected ``deriva_ml.DerivaML`` instance.
         workflow_rid: Optional filter -- executions of one specific workflow
-            (by RID). Mutually compatible with ``workflow_type``: when both
-            are set, ``find_executions`` returns executions of the named
-            workflow type that ALSO ran the specific workflow RID. Pass one
-            or the other in practice.
+            (by RID). Combines with ``workflow_type``: when both are set,
+            ``find_executions`` returns executions of the named workflow
+            type that ALSO ran the specific workflow RID.
         workflow_type: Optional filter -- executions of workflows whose
             ``Workflow_Type`` vocabulary term matches this string (e.g.
             ``"Model_Training"``, ``"Inference"``). Enables cross-workflow
@@ -706,7 +706,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_executions(
         hostname: str,
         catalog_id: str,
@@ -727,8 +727,8 @@ def register(ctx: PluginContext) -> None:
 
         Args:
             workflow_rid: If set, return only executions of this workflow
-                (by RID). Mutually compatible with ``workflow_type`` --
-                pass one or the other in practice.
+                (by RID). Combines with the other filters; every filter
+                that is set must match.
             workflow_type: If set, return executions of workflows whose
                 ``Workflow_Type`` vocabulary term matches this string
                 (e.g. ``"Model_Training"``, ``"Inference"``). Enables
@@ -871,7 +871,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_execution(
         hostname: str,
         catalog_id: str,
@@ -951,7 +951,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_workflow_executions(
         hostname: str,
         catalog_id: str,
@@ -1046,7 +1046,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_dataset_executions(
         hostname: str,
         catalog_id: str,
@@ -1170,7 +1170,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_execution_children(
         hostname: str,
         catalog_id: str,
@@ -1235,7 +1235,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_execution_parents(
         hostname: str,
         catalog_id: str,
@@ -1294,7 +1294,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_experiments(
         hostname: str,
         catalog_id: str,
@@ -1411,7 +1411,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_lineage(
         hostname: str,
         catalog_id: str,
@@ -1530,7 +1530,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_executions_consuming(
         hostname: str,
         catalog_id: str,
@@ -1590,7 +1590,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_multirun_status(
         hostname: str,
         catalog_id: str,
@@ -1640,7 +1640,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_lookup_provenance(
         hostname: str,
         catalog_id: str,
@@ -1753,7 +1753,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_feature_producers(
         hostname: str,
         catalog_id: str,

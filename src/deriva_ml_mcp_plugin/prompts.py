@@ -4,7 +4,7 @@ These are MCP prompts (registered via ``@ctx.prompt(...)``), not Python
 docstrings. FastMCP surfaces them through the MCP ``prompts/list`` and
 ``prompts/get`` endpoints so an LLM client can pull them up by name at
 the start of a conversation -- they are the cold-start anchor for the
-plugin's 53 tools and 21 resources.
+plugin's tools and resources.
 
 The two prompts complement the four built-in core prompts shipped by
 ``deriva-mcp-core`` (``query_guide``, ``entity_guide``,
@@ -55,6 +55,8 @@ Example:
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
@@ -350,8 +352,8 @@ should reach for the corresponding ``deriva-mcp-core`` tool,
 ``deriva-py`` call, or (in Claude Code) ``/deriva:<skill>``.
 
 The five abstractions above are where the override mostly lands.
-Going around them -- using ``insert_records`` / ``update_record`` /
-``delete_record`` to mutate Datasets, Workflows, Executions, Features,
+Going around them -- using ``insert_entities`` / ``update_entities`` /
+``delete_entities`` to mutate Datasets, Workflows, Executions, Features,
 or Asset rows -- bypasses real machinery:
 
   - Business logic (e.g. ``deriva_ml_add_dataset_members`` validates RIDs
@@ -448,10 +450,12 @@ create a new one, follow these steps:
      call ``rag_search`` with their phrase. Use the appropriate
      ``doc_type``:
 
-       - ``catalog-schema`` for tables, columns, features,
-         vocabulary terms
-       - ``catalog-data`` for datasets, workflows, executions
-       - ``ml-docs`` / ``user-guide`` for documentation references
+       - ``schema`` for tables, columns and features
+       - ``ml-dataset`` / ``ml-workflow`` / ``ml-execution`` for
+         datasets, workflows, executions
+       - ``ml-vocab`` for vocabulary terms
+       - ``ml-docs`` (DerivaML) / ``user-guide`` (deriva-py, ERMrest,
+         Chaise) for documentation
 
   3. PRESENT A PICKER WHEN MULTIPLE OPTIONS APPEAR. If RAG returns
      more than one plausible candidate, list 3-5 of them with their
@@ -549,12 +553,6 @@ Now that you have the conceptual frame, read these in this order:
      ``with Execution(...) as exe:`` context-manager idiom that
      anchors the lifecycle. The MCP plugin has no execution-mutation
      tools as of v0.5.0; the local Python pattern is the only path.
-
-  (Earlier prompts removed: ``deriva_ml_workflow_dedup`` (v3.x) ->
-  ``deriva_ml_create_workflow`` and ``deriva_ml_find_workflow_by_url``
-  docstrings; ``deriva_ml_execution_lifecycle`` (v3.x) -> the
-  ``user-guide/executions.md`` doc. The execution-lifecycle TOOLS
-  themselves were removed in v0.5.0 per the stateless rule.)
 """
 
 
@@ -622,7 +620,8 @@ directly with ``limit=10``.
 
 ERROR ENVELOPE
 --------------
-Every tool that can fail returns ``{"error": "<message>"}`` as its
+Every tool that can fail returns ``{"error": "<message>", "error_type":
+"<exception class>"}`` as its
 JSON payload on failure (instead of the success-shape payload). The
 error message is a short string; sometimes it includes the failing
 RID or qname. ``mutates=True`` tools also emit an audit-log row with
@@ -666,8 +665,9 @@ reach for:
               MUTATION section and ``rag_search(query="execution
               lifecycle", doc_type="ml-docs")``.)
 
-    lookup_*  Specialized RID-or-name resolution (currently only
-              ``lookup_asset``). Treat as a sibling of ``get_*``.
+    lookup_*  ``lookup_asset`` reads one asset by RID (a sibling of
+              ``get_*``). ``lookup_provenance`` is different: it
+              computes the full provenance closure behind an artifact.
 
 This convention applies to the MCP wire surface only. The Python
 ``deriva-ml`` library uses a slightly different ``find_*`` vs
@@ -677,8 +677,8 @@ you're driving the library directly from a notebook or skill.
 
 THE FIVE ML DOMAINS
 -------------------
-Forty-six of the 53 tools are organized into five domain modules. The
-other seven: the catalog-maintenance tools
+Most tools are organized into five domain modules. The
+others: the catalog-maintenance tools
 ``deriva_ml_create_vocabulary``, ``deriva_ml_reindex_vocabularies``,
 ``deriva_ml_reindex_rows``; the two cross-domain tools
 ``deriva_ml_describe_rid`` (resolve a bare RID to its table and the
@@ -950,8 +950,9 @@ COMMON TASKS -> WHERE TO LOOK
                                    {authenticated, identity}. Distinguishes
                                    "no session" from a connect error. Run it
                                    first when ops 401 or a host is untested.
-    "what's in this catalog?"      rag_search(doc_type="catalog-schema" |
-                                   "catalog-data"); the deriva-ml/datasets and
+    "what's in this catalog?"      rag_search(doc_type="schema") for tables
+                                   and columns, doc_type="ml-dataset" etc.
+                                   for rows; the deriva-ml/datasets and
                                    deriva-ml/workflows resources
     "set up / run an experiment"   create_workflow (MCP) -> local Python
                                    execution; rag_search "execution lifecycle"
@@ -983,7 +984,7 @@ COMMON TASKS -> WHERE TO LOOK
                                    with status= / workflow_type= (e.g.
                                    "latest successful training run").
                                    NOTE: features and assets are NOT
-                                   date-sortable -- find_features /
+                                   date-sortable -- list_features /
                                    list_assets have no sort param (features
                                    key by feature_table name). For "newest
                                    feature VALUE per record" use
@@ -1149,7 +1150,7 @@ ANTI-PATTERNS (observed failures -- do not repeat)
     executions) loses the status= / workflow_type= filters. Reach for
     query_attribute only when you need an ordering the flag can't
     express (a non-RCT column, ascending/oldest-first, a computed key).
-    EXCEPTION -- features and assets have NO sort flag (find_features /
+    EXCEPTION -- features and assets have NO sort flag (list_features /
     list_assets don't accept one): for "newest feature value per
     record" use deriva_ml_list_feature_values(selector="newest"); only
     for a genuinely unsupported asset/feature ordering is a raw query
@@ -1194,7 +1195,7 @@ identifier in this order:
 
 3. EXPLICIT LIST REQUEST GETS A LIST. If the user says "show me
    all dataset types" or "list workflows", use the appropriate
-   list endpoint (ml/vocabularies/{schema}/Dataset_Type,
+   list endpoint (deriva://catalog/{h}/{c}/deriva-ml/vocabularies/{schema}/Dataset_Type,
    deriva_ml_list_workflows, deriva://catalog/{h}/{c}/deriva-ml/datasets).
    Don't run rag_search when they explicitly want enumeration.
 
@@ -1278,7 +1279,7 @@ participate in that state -- so execution-mutation tools were removed
 in v0.5.0. The MCP surface for executions is observational only.
 
 ALWAYS create artefacts inside an execution context. Bare insertions
-(via core's ``insert_records`` etc.) bypass provenance tracking and
+(via core's ``insert_entities`` etc.) bypass provenance tracking and
 should only be used when no domain-specific path exists.
 
 For the lifecycle state machine details AND the runnable how-to (the
@@ -1327,7 +1328,7 @@ For the full how-to with code, call ``rag_search(query="asset upload
 download", doc_type="ml-docs")`` -- the ``user-guide/assets.md`` doc in
 the deriva-ml repo carries upload, download, and metadata-read patterns
 and is retrievable over this MCP. (Claude Code clients also have the
-deriva-skills ``work-with-assets`` skill; clients WITHOUT skills should
+deriva-ml-skills ``/deriva-ml:work-with-assets`` skill; clients WITHOUT skills should
 use the rag_search route -- the doc has the same patterns.)
 
 The round trip: do the local-Python file I/O (above), then come back to
@@ -1355,29 +1356,18 @@ alone.
 For ``description``: free-form text overwrite of the catalog row's
 ``Description`` column.
 
-There is NO ``deriva_ml_update_execution`` tool. As of v0.5.0,
-execution rows are only mutated from the caller's local Python
-context manager (where description, status, and all other fields are
-set via the ``Execution`` API). The reasons are identical to the
-ones in the MUTATION section: per-process state ownership, the
-``with`` lifecycle, the SQLite manifest. Description-only edits via
-MCP would also have invited "free-form status flip" requests that
-the state-machine design forbids.
-
-v1.2 breaking rename. The pre-v1.2 ``deriva_ml_update_dataset_types``
-tool (with ``add`` / ``remove`` kwargs) was renamed to
-``deriva_ml_update_dataset`` and widened to take both ``dataset_types``
-and ``description``. There is no compat shim; update any references.
+Execution rows are edited only from the caller's local Python
+(the ``Execution`` API), never over MCP.
 
 THE MENU
 --------
-Quick orientation: 53 tools -- 46 across the 5 ML domains (dataset,
+Quick orientation: the tools of the 5 ML domains (dataset,
 feature, workflow, execution, asset) plus 3 catalog-maintenance tools
 (create_vocabulary, reindex_vocabularies, reindex_rows), the two
 cross-domain tools (describe_rid, check_authentication), and the
 orientation pair (primer,
-deriva_ml_get_guide) -- + 21 read-only resources (18 catalog-scoped under the
-``deriva://catalog/{h}/{c}/deriva-ml/...`` URI prefix + 3 static
+deriva_ml_get_guide) -- plus read-only resources (catalog-scoped ones
+under the ``deriva://catalog/{h}/{c}/deriva-ml/...`` URI prefix + 3 static
 cold-start) + GitHub doc sources indexed for RAG (``deriva-ml-docs``,
 ``deriva-ml-mcp-plugin-docs``) + per-user RAG indexes that
 ingest Dataset / Workflow / Execution rows read-through (warmed when
@@ -1606,7 +1596,7 @@ def register(ctx: PluginContext) -> None:
     def deriva_ml_getting_started() -> str:
         return _GETTING_STARTED_GUIDE
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     def deriva_ml_primer(hostname: str = "", catalog_id: str = "") -> str:
         """Load DerivaML agent guidelines and the manifest of available guides.
 
@@ -1642,7 +1632,7 @@ def register(ctx: PluginContext) -> None:
     def deriva_ml_primer_prompt() -> str:
         return _render_primer()
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     def deriva_ml_get_guide(name: str) -> str:
         """Fetch a DerivaML or generic-catalog guide by name.
 

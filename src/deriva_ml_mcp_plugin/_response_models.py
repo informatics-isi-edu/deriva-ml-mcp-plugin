@@ -476,7 +476,7 @@ class ExecutionAssetRef(BaseModel):
     """One asset on an Execution detail's ``inputs.assets`` / ``outputs.assets`` / ``outputs.metadata``.
 
     Carries enough per-asset detail to answer "what is this?" without a
-    follow-up ``ml/asset/{rid}`` fetch:
+    follow-up ``deriva-ml/asset/{rid}`` fetch:
 
     - ``rid`` / ``filename`` -- the navigation handle and the
       human-readable name.
@@ -1119,7 +1119,7 @@ class AssetListResponse(_PaginationFields):
 class AssetTableNameRef(BaseModel):
     """One asset table reference inside a schema-scoped list.
 
-    Used by ``ml/assets/{schema}``: the URI carries the schema, so the
+    Used by ``deriva-ml/assets/{schema}``: the URI carries the schema, so the
     per-entry shape elides it and surfaces only ``name`` + ``rid``.
     Distinct from ``AssetSummary`` (which describes one asset row, not
     a table).
@@ -1134,7 +1134,7 @@ class AssetTableNameRef(BaseModel):
 class AssetTablesInSchemaResponse(BaseModel):
     """All asset tables in one schema.
 
-    Produced by the ``ml/assets/{schema}`` resource's inline helper.
+    Produced by the ``deriva-ml/assets/{schema}`` resource's inline helper.
     No pagination -- catalogs typically carry a handful of asset
     tables per schema, and ``Table`` objects have no stable RID for
     the cursor protocol.
@@ -1150,7 +1150,7 @@ class AssetTablesInSchemaResponse(BaseModel):
 class AssetTableContentsResponse(_PaginationFields):
     """One page of asset rows inside one asset table.
 
-    Produced by the ``ml/assets/{schema}/{asset_table}`` resource.
+    Produced by the ``deriva-ml/assets/{schema}/{asset_table}`` resource.
     Reuses ``AssetSummary`` so the snapshot and the paginated
     ``deriva_ml_list_assets`` tool cannot drift in per-row shape.
     """
@@ -1170,7 +1170,7 @@ class AssetTableContentsResponse(_PaginationFields):
 class VocabularyTableSummary(BaseModel):
     """One vocabulary table in a schema-scoped list.
 
-    Used by ``ml/vocabularies/{schema}``. ``term_count`` is computed
+    Used by ``deriva-ml/vocabularies/{schema}``. ``term_count`` is computed
     via ``len(ml.list_vocabulary_terms(table))``; on a per-vocab fetch
     failure (transient catalog hiccup, malformed table) it surfaces as
     ``None`` so one bad vocab doesn't abort the whole snapshot --
@@ -1187,7 +1187,7 @@ class VocabularyTableSummary(BaseModel):
 class VocabularyTablesResponse(BaseModel):
     """All vocabulary tables in one schema.
 
-    Produced by the ``ml/vocabularies/{schema}`` resource's inline
+    Produced by the ``deriva-ml/vocabularies/{schema}`` resource's inline
     helper. No pagination -- a single schema typically holds a
     handful of vocabularies and ``Table`` objects have no stable RID
     for the cursor protocol.
@@ -1223,7 +1223,7 @@ class VocabularyTermDetail(BaseModel):
 class VocabularyTermsResponse(BaseModel):
     """All terms in one vocabulary table (capped at ``_MAX_LIMIT``).
 
-    Produced by the ``ml/vocabularies/{schema}/{vocab_name}`` resource.
+    Produced by the ``deriva-ml/vocabularies/{schema}/{vocab_name}`` resource.
     Vocabularies almost always fit under the 1000-row cap; if
     truncation ever fires, callers fall back to core's
     ``list_vocabulary_terms`` tool for paginated access.
@@ -1574,7 +1574,7 @@ class DescribeRidResponse(BaseModel):
 
     The "step 0" answer for a bare RID of unknown type: where it lives
     (schema, table), which DerivaML abstraction it is, and what to call
-    next. ``resource_uri`` carries the matching ``ml/<kind>/{rid}``
+    next. ``resource_uri`` carries the matching ``deriva-ml/<kind>/{rid}``
     resource for the kinds that have one (dataset / workflow /
     execution / asset) and is ``None`` otherwise.
     """

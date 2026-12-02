@@ -65,6 +65,7 @@ from deriva_ml_mcp_plugin._response_models import (
     DenormalizeTableStats,
     PreflightCountResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
@@ -89,7 +90,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_denormalize_dataset(
         hostname: str,
         catalog_id: str,

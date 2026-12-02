@@ -33,6 +33,14 @@ Inherited from `deriva-mcp-core`'s plugin authoring guide
 
 - Every tool registered with explicit `mutates=True` or `mutates=False`. Omitting
   raises `TypeError` at server startup.
+- Register tools with `@ml_tool(ctx, mutates=...)` from `_tooling.py`, never
+  `@ctx.tool(...)` directly. It turns each docstring `Args:` entry into that
+  parameter's JSON-schema `description` (and drops the `Args:` section from
+  the tool description, so it isn't sent twice), and sets MCP annotations:
+  `readOnlyHint` for reads; mutating tools must pass `destructive=True|False`
+  and may pass `idempotent=True`. So every tool parameter needs an `Args:`
+  entry (`hostname` / `catalog_id` have shared defaults);
+  `tests/test_integration_server.py` checks the served schemas.
 - Wrap DERIVA I/O in `with deriva_call():` from `deriva_mcp_core`.
 - Every `mutates=True` tool emits `audit_event(...)` on both success and failure.
 - Audit event names use the `<plugin>_<operation>` convention: `deriva_ml_<op>`
@@ -282,37 +290,31 @@ other side. The matching comment lives in
 `../deriva-ml-skills/CLAUDE.md` under the same section heading so the
 constraint is visible from either repo.
 
-### v3.x update: prompts went from 4 to 2
+### Prompts: three, plus two orientation tools
 
-The plugin originally shipped four prompts; v3.x removed two of them
-when the [Round 2 audit cleanup](https://github.com/informatics-isi-edu/deriva-ml-skills/blob/main/docs/superpowers/plans/2026-05-02-tier-2-audit-cleanup-plan-round-2-refinement.md)
-identified them as architecturally mis-shaped per FastMCP guidance
-(prompts should be user-controlled parameterized templates, not
-static reference documents):
+The plugin ships three prompts: `deriva_ml_concepts` (`_CONCEPTS_GUIDE`),
+`deriva_ml_getting_started` (`_GETTING_STARTED_GUIDE`) and
+`deriva_ml_primer` (the compact operating contract plus a manifest of
+on-demand guides). The `deriva_ml_primer` and `deriva_ml_get_guide`
+TOOLS serve the same text to clients that don't fetch prompts, and the
+primer is also the `deriva://deriva-ml/primer` resource.
 
-- `deriva_ml_workflow_dedup` → content moved to the
-  `deriva_ml_create_workflow` and `deriva_ml_find_workflow_by_url`
-  tool docstrings. Per-tool LLM-trap warnings belong on the trap.
-- `deriva_ml_execution_lifecycle` → per-tool warnings moved to the
-  four lifecycle tools' docstrings (`deriva_ml_start_execution`,
-  `deriva_ml_commit_execution`, `deriva_ml_abort_execution`,
-  `deriva_ml_add_feature_values`); cross-cutting state-machine
-  depth covered by the RAG-indexed `user-guide/executions.md` doc
-  in the deriva-ml repo.
+Two earlier prompts (`deriva_ml_workflow_dedup`,
+`deriva_ml_execution_lifecycle`) were removed as mis-shaped for MCP
+prompts (which should be user-controlled templates, not reference
+documents): per-tool LLM-trap warnings belong on the trap tool's
+docstring, and the execution state machine lives in the RAG-indexed
+`user-guide/executions.md` doc in deriva-ml.
 
-The remaining two prompts (`_CONCEPTS_GUIDE`, `_GETTING_STARTED_GUIDE`)
-serve cold-start orientation for non-Claude-Code clients and have no
-clean alternative without a deriva-mcp-core API addition for plugin-
-contributed server `instructions=` content. The architectural target
-is to migrate them to that field once the API exists; the ask has
-been raised with the deriva-mcp-core maintainer (hook is being added
-upstream; no tracking issue number yet). Until then the two
-remaining prompts are the right home for cold-start orientation.
+The prompts serve cold-start orientation for non-Claude-Code clients
+and have no clean alternative until deriva-mcp-core accepts
+plugin-contributed server `instructions=` content (hook requested
+upstream; no tracking issue number yet).
 
 ### Workaround: cold-start frame inlined in `deriva_ml_list_datasets`
 
-The two cold-start prompts (`deriva_ml_concepts`,
-`deriva_ml_getting_started`) carry the conceptual frame (catalog
+The cold-start prompts (`deriva_ml_concepts`,
+`deriva_ml_getting_started`, `deriva_ml_primer`) carry the conceptual frame (catalog
 organization, provenance principle, vocabulary-extension pattern,
 pagination contract). The 2026-05-13 e2e platform test surfaced a
 real symptom of clients ignoring these prompts: the journal author

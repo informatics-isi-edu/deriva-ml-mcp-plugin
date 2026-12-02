@@ -56,6 +56,7 @@ from deriva_ml_mcp_plugin._response_models import (
     FeatureValueRecord,
     PreflightCountResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.ml_context import get_ml
 
 if TYPE_CHECKING:
@@ -228,7 +229,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_features(
         hostname: str,
         catalog_id: str,
@@ -245,9 +246,10 @@ def register(ctx: PluginContext) -> None:
             table: If set, filter to features on this target table. If
                 None, return all features in the catalog.
             limit: Max features per page (default 100, max 1000).
-            after_rid: Last ``feature_table`` name from the previous
-                page; rows with ``feature_table <= after_rid`` are
-                skipped.
+            after_rid: Cursor from the previous page: pass its
+                ``next_after_rid`` back verbatim. Despite the name it is a
+                ``feature_table`` name, not a RID; rows with
+                ``feature_table <= after_rid`` are skipped.
             preflight_count: If True, return only the total count.
 
         Returns:
@@ -310,7 +312,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_features_referencing(
         hostname: str,
         catalog_id: str,
@@ -381,7 +383,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_feature(
         hostname: str,
         catalog_id: str,
@@ -451,7 +453,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_feature_values(
         hostname: str,
         catalog_id: str,
@@ -740,7 +742,7 @@ def register(ctx: PluginContext) -> None:
     # failures through _error_envelope.
     # ------------------------------------------------------------------
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_create_feature(
         hostname: str,
         catalog_id: str,
@@ -826,7 +828,7 @@ def register(ctx: PluginContext) -> None:
                 feature_name=feature_name,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True)
     async def deriva_ml_delete_feature(
         hostname: str,
         catalog_id: str,
