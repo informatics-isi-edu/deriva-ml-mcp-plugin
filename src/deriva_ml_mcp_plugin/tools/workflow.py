@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 # failure-path emission inside ``_error_envelope``).
 from deriva_ml_mcp_plugin._helpers import (
     _MAX_LIMIT,
+    PageLimit,
     _error_envelope,
     _paginate,
 )
@@ -238,7 +239,7 @@ def register(ctx: PluginContext) -> None:
     async def deriva_ml_list_workflows(
         hostname: str,
         catalog_id: str,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         sort: bool = False,

@@ -18,12 +18,11 @@ Each integration module defines its own ``pytestmark`` (the
 
 from __future__ import annotations
 
-import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from deriva_mcp_core.plugin.api import PluginContext, _set_plugin_context
@@ -38,6 +37,7 @@ from tests._helpers import (  # noqa: F401
     _CapturingMCP,
     _server_reachable,
     _success_calls,
+    connected_client,
     make_patch_audit,
 )
 from tests.catalog_manager import CatalogManager, CatalogState
@@ -60,11 +60,36 @@ def ctx(capturing_mcp):
 
 @pytest.fixture()
 def mock_ml():
-    """A MagicMock standing in for a DerivaML instance.
+    """An autospec'd mock standing in for a DerivaML instance.
 
+    ``create_autospec`` restricts the mock to attributes the real
+    ``DerivaML`` class defines and checks call signatures, so a tool that
+    calls a renamed or removed library method fails here instead of
+    passing against a permissive ``MagicMock``. Attributes ``DerivaML``
+    assigns per instance (not visible on the class) are added explicitly.
     Per-test setup configures return values for the methods being exercised.
+
+    Returns:
+        The mock ``DerivaML`` instance.
+
+    Example:
+        >>> def test_x(mock_ml):  # doctest: +SKIP
+        ...     mock_ml.find_datasets.return_value = []
     """
-    return MagicMock()
+    from deriva_ml import DerivaML
+
+    ml = create_autospec(DerivaML, instance=True)
+    for attr in (
+        "model",
+        "ml_schema",
+        "domain_schemas",
+        "default_schema",
+        "catalog_id",
+        "host_name",
+        "working_dir",
+    ):
+        setattr(ml, attr, MagicMock())
+    return ml
 
 
 # ---------------------------------------------------------------------------
@@ -216,26 +241,6 @@ async def mcp(mcp_server: tuple[Any, PluginContext]) -> AsyncIterator[McpTestCli
         >>> async def test_x(mcp, clean_catalog):  # doctest: +SKIP
         ...     out = await mcp.call("deriva_ml_list_datasets", hostname=h, catalog_id=c)
     """
-    from mcp.shared.memory import create_connected_server_and_client_session
-
     server, plugin_ctx = mcp_server
-    _set_plugin_context(plugin_ctx)
-    ready: asyncio.Future = asyncio.get_running_loop().create_future()
-    done = asyncio.Event()
-
-    async def _hold_session() -> None:
-        try:
-            async with create_connected_server_and_client_session(server._mcp_server) as session:
-                ready.set_result(session)
-                await done.wait()
-        except BaseException as exc:
-            if not ready.done():
-                ready.set_exception(exc)
-            raise
-
-    holder = asyncio.create_task(_hold_session())
-    try:
-        yield McpTestClient(await ready)
-    finally:
-        done.set()
-        await holder
+    async with connected_client(server, plugin_ctx) as client:
+        yield client

@@ -151,7 +151,10 @@ machine) but break the moment the deployment is multi-tenant.
    ``_MAX_LIMIT`` (1000 rows by default) and surface ``truncated`` so the
    client knows to switch to the cursor-paginated tool form. The
    PAGINATION CONTRACT in ``deriva_ml_getting_started`` is the wire
-   guarantee that backs this.
+   guarantee that backs this. Type page-size parameters as
+   ``limit: PageLimit = 100`` (from ``_helpers``) so the schema advertises
+   ``minimum: 1`` and the server rejects ``limit <= 0``; values above the
+   cap are still clamped, not rejected.
 6. **No state surfaced from the server's own cache** — fields like
    ``cache_status`` / ``cache_path`` describe the server's local cache,
    not the user's. They mislead a client that expects to see its own
@@ -433,6 +436,42 @@ the plugin through a real MCP server:
   protocol-level rejections via `mcp.call_raw(...).isError`.
 - `DERIVA_ML_ALLOW_DIRTY` is set by the session fixture, so no env var is
   needed on the command line.
+- **What "real server" means here:** the integration suite drives the real
+  core server and MCP protocol in-process (memory transport, credentials
+  from `~/.deriva/credential.json`). It does not cover the deployed
+  container's HTTP transport, OAuth, or packaging.
+
+Where each concern is tested:
+
+| Concern | Test |
+|---|---|
+| Prompts / static resources as a client sees them (`list_prompts`, `get_prompt`, `deriva://deriva-ml/*`, primer tool == prompt == resource, primer manifest names real core prompts) | `test_integration_prompts.py` |
+| Model-facing text names only real tools, resource URIs, and `ml.`/`exe.`/`ml.model.` library methods | `test_tooling.py` (unit) |
+| Every catalog-scoped resource reads real data, and equals its tool twin (dual-mode policy); new resources must be added to its case table | `test_integration_resource_parity.py` |
+| Write tools composed end to end (dataset, vocabulary + feature, asset table) | `test_integration_lifecycle.py` (`writable_catalog`: reset + features, then marked dirty) |
+| Read tools against the demo hierarchy (executions, relations, feature values, config helpers), and concurrent calls on one session matching sequential ones | `test_integration_reads.py` |
+| Served surface, no catalog needed (runs in the default suite): valid JSON-Schema inputs, tool-name rule, `application/json` on catalog resources, `limit <= 0` rejected, description context budget, read-only server (`disable_mutating_tools=True`, core's default) blocks every mutating tool, and a snapshot of the whole model-facing surface | `test_served_surface.py` |
+
+**Surface snapshot.** `tests/data/served_surface.json` records every tool
+description, input schema and annotation, resource template and prompt.
+Any change to what a model sees fails `test_served_surface_matches_snapshot`
+until the snapshot is regenerated, so the change shows up as a diff in
+review:
+
+```bash
+UPDATE_SURFACE_SNAPSHOT=1 uv run pytest tests/test_served_surface.py
+```
+
+The description budget (`_MAX_TOTAL_DESCRIPTION_CHARS`,
+`_MAX_TOOL_DESCRIPTION_CHARS` in that file) is deliberate: raise it in the
+change that needs the room. Catalog resources are registered with
+`mime_type="application/json"`; new ones must be too.
+
+`mock_ml` is `create_autospec(DerivaML, instance=True)`: calling a method
+the real class lacks fails the unit test. Attributes `DerivaML` sets per
+instance (`model`, `ml_schema`, ...) are added in the fixture; add more
+there if a tool starts using one. Catalog resets keep vocabulary terms, so
+write tests use term names unique to the test.
 - Never hard-code real RIDs; take them from the fixtures (e.g. the
   `DatasetDescription` from `catalog_with_datasets`).
 

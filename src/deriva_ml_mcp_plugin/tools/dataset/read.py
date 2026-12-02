@@ -44,6 +44,7 @@ from deriva_ml.dataset.aux_classes import DatasetSpec
 import deriva_ml_mcp_plugin.tools.dataset as _pkg  # noqa: E402  (intentional cycle)
 from deriva_ml_mcp_plugin._helpers import (
     _MAX_LIMIT,
+    PageLimit,
     _cite_dataset_version_url,
     _error_envelope,
     _paginate,
@@ -257,7 +258,7 @@ def register(ctx: PluginContext) -> None:
         hostname: str,
         catalog_id: str,
         include_deleted: bool = False,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         sort: bool = False,
@@ -522,7 +523,7 @@ def register(ctx: PluginContext) -> None:
         catalog_id: str,
         dataset_rid: str,
         element_table: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         recurse: bool = False,
@@ -658,7 +659,7 @@ def register(ctx: PluginContext) -> None:
         dataset_rid: str,
         direction: Literal["parents", "children", "both"] = "both",
         recurse: bool = False,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         version: str | None = None,
     ) -> str:

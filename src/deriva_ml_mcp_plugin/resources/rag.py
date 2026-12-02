@@ -33,7 +33,7 @@ on-connect bulk pass for those three tables in favor of read-through
 
 3. **One catalog-public ``on_catalog_connect`` hook for vocabularies**
    (v1.1) -- discovers all vocabulary tables via
-   ``ml.find_vocabularies()`` (built-in ML vocabs + any user-defined
+   ``ml.model.find_vocabularies()`` (built-in ML vocabs + any user-defined
    domain vocabs) and writes each vocab's terms to the vector store
    under a custom source prefix
    ``vocab:{hostname}:{catalog_id}:{schema}.{table}``. The ``vocab:``
@@ -429,7 +429,7 @@ class _VocabSerializer(RowSerializer):
         # _ExecutionSerializer: those gate on table_name to dispatch among
         # multiple known table types. This serializer accepts ANY vocab
         # table; dispatch is handled by the caller's discovery loop in
-        # _index_vocabularies (which iterates ml.find_vocabularies()), not
+        # _index_vocabularies (which iterates ml.model.find_vocabularies()), not
         # by the serializer itself. table_name is only used for the inline
         # header so a search hit carries its parent vocab inline.
         name = row.get("name") or row.get("Name")
@@ -1082,7 +1082,7 @@ async def _index_vocabularies(
 ) -> dict[str, int]:
     """Discover and index vocabulary tables for the catalog.
 
-    Iterates ``ml.find_vocabularies()`` (built-in ML vocabs +
+    Iterates ``ml.model.find_vocabularies()`` (built-in ML vocabs +
     user-defined domain vocabs in any schema) and writes one shared
     source per vocab table at
     ``vocab:{hostname}:{catalog_id}:{schema}.{table}``. The custom
