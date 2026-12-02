@@ -1,16 +1,18 @@
 """Read-only execution tools and shared execution helpers.
 
-This submodule houses the 10 read tools (``deriva_ml_list_executions``,
+This submodule houses the 12 read tools (``deriva_ml_list_executions``,
 ``deriva_ml_get_execution``, ``deriva_ml_find_workflow_executions``,
 ``deriva_ml_find_dataset_executions``, ``deriva_ml_find_experiments``,
 ``deriva_ml_list_execution_children``, ``deriva_ml_list_execution_parents``,
 ``deriva_ml_get_lineage``, ``deriva_ml_find_executions_consuming``,
-``deriva_ml_multirun_status``) plus the shared helpers
+``deriva_ml_multirun_status``, ``deriva_ml_lookup_provenance``,
+``deriva_ml_find_feature_producers``) plus the shared helpers
 (``_summarize_execution``, ``_list_executions_impl``,
 ``_get_execution_detail_impl``, ``_get_lineage_impl``,
-``_find_executions_consuming_impl``, ``_multirun_status_impl``) that the
-read tools and the ``resources/ml.py`` / ``resources/rag.py`` modules
-consume to keep tool / resource shapes in sync.
+``_find_executions_consuming_impl``, ``_multirun_status_impl``,
+``_lookup_provenance_impl``) that the read tools and the
+``resources/ml.py`` / ``resources/rag.py`` modules consume to keep
+tool / resource shapes in sync.
 
 The helpers live here (not in a sibling ``_helpers.py``) because they
 are execution-specific and the resource modules already import them via
@@ -30,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from deriva_mcp_core import deriva_call
 from deriva_ml.execution.execution import ExecutionStatus
+from deriva_ml.execution.provenance import ArcKind
 
 # ``get_ml`` is accessed inside tool bodies via attribute lookup on the
 # parent package (``_pkg.get_ml``) so a single
@@ -60,14 +63,30 @@ from deriva_ml_mcp_plugin._response_models import (
     ExecutionOutputs,
     ExecutionParentsResponse,
     ExecutionSummary,
+    FeatureProducerEntry,
+    FeatureProducersResponse,
     MultirunStatusResponse,
     PreflightCountResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
 
 logger = logging.getLogger(__name__)
+
+# Wire names of ``deriva_ml.execution.ArcKind`` -- the closure legs
+# ``deriva_ml_lookup_provenance`` can be narrowed to. A Literal (not a
+# bare ``str``) so the MCP tool schema advertises the allowed values;
+# ``tests/test_execution.py`` pins this set to the library enum so an
+# upstream addition fails CI instead of going unexposed.
+ArcKindName = Literal[
+    "root",
+    "consumption",
+    "version_authorship",
+    "member_binding",
+    "member_production",
+]
 
 
 def _resolve_workflow_rid(record: Any) -> str | None:
@@ -319,10 +338,9 @@ def _list_executions_impl(
     Args:
         ml: A connected ``deriva_ml.DerivaML`` instance.
         workflow_rid: Optional filter -- executions of one specific workflow
-            (by RID). Mutually compatible with ``workflow_type``: when both
-            are set, ``find_executions`` returns executions of the named
-            workflow type that ALSO ran the specific workflow RID. Pass one
-            or the other in practice.
+            (by RID). Combines with ``workflow_type``: when both are set,
+            ``find_executions`` returns executions of the named workflow
+            type that ALSO ran the specific workflow RID.
         workflow_type: Optional filter -- executions of workflows whose
             ``Workflow_Type`` vocabulary term matches this string (e.g.
             ``"Model_Training"``, ``"Inference"``). Enables cross-workflow
@@ -688,7 +706,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_executions(
         hostname: str,
         catalog_id: str,
@@ -709,8 +727,8 @@ def register(ctx: PluginContext) -> None:
 
         Args:
             workflow_rid: If set, return only executions of this workflow
-                (by RID). Mutually compatible with ``workflow_type`` --
-                pass one or the other in practice.
+                (by RID). Combines with the other filters; every filter
+                that is set must match.
             workflow_type: If set, return executions of workflows whose
                 ``Workflow_Type`` vocabulary term matches this string
                 (e.g. ``"Model_Training"``, ``"Inference"``). Enables
@@ -853,7 +871,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_execution(
         hostname: str,
         catalog_id: str,
@@ -933,7 +951,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_workflow_executions(
         hostname: str,
         catalog_id: str,
@@ -1028,7 +1046,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_dataset_executions(
         hostname: str,
         catalog_id: str,
@@ -1152,7 +1170,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_execution_children(
         hostname: str,
         catalog_id: str,
@@ -1217,7 +1235,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_execution_parents(
         hostname: str,
         catalog_id: str,
@@ -1276,7 +1294,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_experiments(
         hostname: str,
         catalog_id: str,
@@ -1393,7 +1411,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_lineage(
         hostname: str,
         catalog_id: str,
@@ -1434,6 +1452,26 @@ def register(ctx: PluginContext) -> None:
         different question (use ``deriva_ml_list_execution_parents``
         / ``deriva_ml_list_execution_children`` for the orchestration
         view). See deriva-ml ADR-0001 for the rationale.
+
+        Lineage vs. provenance: this tool walks ONE producing-execution
+        chain as a tree. For "everything that contributed to X" --
+        dataset-version authors, executions that bound feature values
+        onto a dataset's members, and a typed list of the gaps the walk
+        could not resolve -- use ``deriva_ml_lookup_provenance`` (the
+        transitive closure). For just "who annotated this dataset's
+        members?", ``deriva_ml_find_feature_producers`` is the cheap
+        single-dataset answer.
+
+        Dataset roots: ``root.producing_execution`` is the dataset's
+        ORIGIN (the author of its first recorded version), so it need
+        not equal ``lineage.execution``. ``root.version`` is the
+        current version, ``root.version_history`` lists every
+        version's author, and ``root.origin_recorded`` is False when
+        the origin is the unknown-provenance sentinel or unrecorded.
+        Each node's ``execution.workflow`` carries the workflow's
+        ``url`` / ``version`` / ``checksum`` (``version`` is when the
+        Workflow row was first registered, not necessarily the code a
+        given run used).
 
         Same shape as the
         ``deriva://catalog/{h}/{c}/deriva-ml/lineage/{rid}`` resource -- the
@@ -1492,7 +1530,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_executions_consuming(
         hostname: str,
         catalog_id: str,
@@ -1552,7 +1590,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_multirun_status(
         hostname: str,
         catalog_id: str,
@@ -1597,6 +1635,199 @@ def register(ctx: PluginContext) -> None:
             return _error_envelope(
                 exc,
                 operation="multirun_status",
+                hostname=hostname,
+                catalog_id=catalog_id,
+                audit=False,
+            )
+
+    @ml_tool(ctx, mutates=False)
+    async def deriva_ml_lookup_provenance(
+        hostname: str,
+        catalog_id: str,
+        rid: str,
+        version: str | None = None,
+        max_executions: int = 500,
+        arcs: list[ArcKindName] | None = None,
+    ) -> str:
+        """Compute the full provenance closure behind an artifact.
+
+        Where ``deriva_ml_get_lineage`` walks one producing-execution
+        chain as a tree, this walks the TRANSITIVE CLOSURE: every
+        execution found is itself expanded, so the result answers
+        "everything that contributed to X". It follows only
+        schema-recorded facts. Anything the walk could not resolve
+        (unpinned inputs, unrecorded dataset origins, the
+        unknown-provenance sentinel, failed scans, ...) is reported as
+        a typed entry in ``gaps`` rather than silently dropped.
+
+        Each execution carries one or more ``arcs`` -- the reasons it
+        is in the closure: ``root`` (the artifact or its direct
+        producer), ``consumption`` (produced an input a member
+        consumed), ``version_authorship`` (authored a walked dataset
+        version), ``member_binding`` (bound feature values onto a
+        walked dataset's members; ``evidence`` lists the feature
+        groups), ``member_production`` (produced an asset member of a
+        walked dataset). Arcs are an unranked set: there is no single
+        "main" reason.
+
+        Choosing between the provenance tools:
+
+        - one producing chain, as a tree -> ``deriva_ml_get_lineage``
+        - everything that contributed, with gaps -> this tool
+        - only who annotated one dataset's members ->
+          ``deriva_ml_find_feature_producers``
+        - forward ("what consumed X?") ->
+          ``deriva_ml_find_executions_consuming``
+
+        Cost: the ``member_binding`` scans dominate. For a fast
+        structural pass, pass ``arcs=["consumption",
+        "version_authorship", "member_production"]`` -- no binding scan
+        is issued. ``root`` is always included.
+
+        Args:
+            rid: RID of any Dataset, Asset, Feature value, or Execution.
+                Workflow RIDs are not provenance-shaped and produce an
+                error.
+            version: Dataset roots only -- the closure of
+                ``dataset@version``. Must be a recorded version of the
+                dataset. ``None`` (default) resolves to the latest
+                recorded version, echoed in ``root.version``. Passing it
+                for a non-Dataset root is an error.
+            max_executions: Defensive cap on distinct executions
+                expanded (default 500; must be >= 1). Dataset versions
+                are capped at 4x this. When either cap is hit,
+                ``traversal_complete`` is False (``cap_hit`` True) and
+                the partial closure is returned.
+            arcs: Closure legs to walk; ``None`` (default) walks all of
+                them. ``root`` is always added. Excluding
+                ``consumption`` narrows what is RECORDED, not what is
+                traversed.
+
+        Returns:
+            JSON string of the ProvenanceClosure: ``{"root": {...},
+            "executions": {<rid>: {"execution": {...}, "arcs": [...]}},
+            "datasets": {<rid>: {"rid", "description", "versions":
+            {<version>: {...}}}}, "assets": {<rid>: {"asset": {...},
+            "producers": [...], "consumed_by": [...]}}, "gaps": [{"kind",
+            "subject_rid", "detail"}], "executions_visited",
+            "datasets_visited", "traversal_complete", "cap_hit"}``.
+            ``traversal_complete`` is about the caps only; an empty
+            ``gaps`` list is the separate "fully resolved" signal.
+
+        Raises:
+            DerivaMLValidationError: Wrapped as ``{"error": ...}`` when
+                ``version`` is given for a non-Dataset root or is not a
+                recorded version, or ``max_executions`` < 1.
+            DerivaMLException: Wrapped as ``{"error": ...}`` when
+                ``rid`` does not exist or is not provenance-shaped.
+
+        Example:
+            ``{"root": {"rid": "2-MODEL", "type": "Asset", ...},
+            "executions": {"1-TRAIN": {"execution": {"rid": "1-TRAIN",
+            ...}, "arcs": [{"kind": "root", "depth": 0, ...}]}, ...},
+            "datasets": {...}, "assets": {...}, "gaps": [{"kind":
+            "unpinned_input", "subject_rid": "1-TRAIN", "detail":
+            "..."}], "executions_visited": 4, "datasets_visited": 2,
+            "traversal_complete": true, "cap_hit": false}``
+        """
+        try:
+            with deriva_call():
+                # Run the synchronous deriva-ml calls in a thread pool
+                # so the event loop stays responsive. The closure walk
+                # issues many catalog reads (fetched concurrently on
+                # worker handles that inherit this request's
+                # credential). See deriva-mcp-core
+                # plugin-authoring-guide.md §"Synchronous work in
+                # threads".
+                ml = await asyncio.to_thread(_pkg.get_ml, hostname, catalog_id)
+                payload = await asyncio.to_thread(
+                    _lookup_provenance_impl, ml, rid, version, max_executions, arcs
+                )
+            return payload.model_dump_json(by_alias=True)
+        except Exception as exc:
+            return _error_envelope(
+                exc,
+                operation="lookup_provenance",
+                hostname=hostname,
+                catalog_id=catalog_id,
+                audit=False,
+            )
+
+    @ml_tool(ctx, mutates=False)
+    async def deriva_ml_find_feature_producers(
+        hostname: str,
+        catalog_id: str,
+        dataset_rid: str,
+        version: str | None = None,
+    ) -> str:
+        """Find the executions that wrote feature values onto a dataset's members.
+
+        The feature leg of provenance: a feature value is the binding
+        (member, value, execution), so every execution bound to a
+        dataset's members contributed to it. "Members" follows
+        foreign-key reachability -- an ``Image`` feature counts for a
+        dataset whose direct members are ``Subject`` rows that the
+        images reference. Answers "who annotated / labeled / scored
+        this dataset?" in one call, without walking the full closure
+        (``deriva_ml_lookup_provenance`` includes these same facts as
+        ``member_binding`` arcs).
+
+        Args:
+            dataset_rid: RID of the dataset whose members' bindings to
+                inspect.
+            version: Optional dataset version. ``None`` (default)
+                evaluates against the live catalog -- everyone who has
+                EVER annotated these members. A version evaluates
+                against that version's catalog snapshot -- only the
+                bindings that existed when the version was cut. An
+                unreleased dev version (``<release>.post1.devN``) has
+                no snapshot until ``deriva_ml_release_dataset``, so it
+                evaluates against the live catalog
+                (``deriva_ml_lookup_provenance`` reports the same case
+                as a ``snapshot_chain_break`` gap).
+
+        Returns:
+            JSON string ``{"dataset_rid", "version", "count",
+            "truncated", "producers": [{"execution_rid",
+            "feature_name", "element_type", "value_count"}, ...]}``,
+            one entry per (execution, feature, element type) group,
+            sorted by feature name then element type. ``execution_rid``
+            is ``null`` when feature values carry no execution (a
+            provenance gap). ``count == 0`` means no member has
+            bindings -- a normal answer. ``truncated`` is True past
+            1000 groups; use ``ml.find_feature_producers`` in local
+            Python for the full list.
+
+        Raises:
+            DerivaMLException: Wrapped as ``{"error": ...}`` when
+                ``dataset_rid`` is not a dataset or ``version`` is not
+                one of its recorded versions.
+
+        Example:
+            ``{"dataset_rid": "1-DS01", "version": null, "count": 2,
+            "truncated": false, "producers": [{"execution_rid":
+            "1-GRADE", "feature_name": "Diagnosis", "element_type":
+            "Image", "value_count": 550}, {"execution_rid": "1-PRED",
+            "feature_name": "Diagnosis", "element_type": "Image",
+            "value_count": 550}]}``
+        """
+        try:
+            with deriva_call():
+                # Run the synchronous deriva-ml calls in a thread pool
+                # so the event loop stays responsive.
+                # ``find_feature_producers`` enumerates FK paths and
+                # issues one query per reachable feature. See
+                # deriva-mcp-core plugin-authoring-guide.md
+                # §"Synchronous work in threads".
+                ml = await asyncio.to_thread(_pkg.get_ml, hostname, catalog_id)
+                payload = await asyncio.to_thread(
+                    _find_feature_producers_impl, ml, dataset_rid, version
+                )
+            return payload.model_dump_json(by_alias=True)
+        except Exception as exc:
+            return _error_envelope(
+                exc,
+                operation="find_feature_producers",
                 hostname=hostname,
                 catalog_id=catalog_id,
                 audit=False,
@@ -1676,3 +1907,75 @@ def _get_lineage_impl(ml: Any, rid: str, depth: int | None, max_executions: int)
         >>> _get_lineage_impl(ml, "2-PRED1", None, 500)  # doctest: +SKIP
     """
     return ml.lookup_lineage(rid, depth=depth, max_executions=max_executions)
+
+
+def _lookup_provenance_impl(
+    ml: Any,
+    rid: str,
+    version: str | None,
+    max_executions: int,
+    arcs: list[str] | None,
+) -> Any:
+    """Shared helper: tool ``deriva_ml_lookup_provenance`` and resource
+    ``deriva://catalog/{h}/{c}/deriva-ml/provenance/{rid}`` both call
+    this so their payloads cannot drift.
+
+    Wraps ``ml.lookup_provenance(rid, version=..., max_executions=...,
+    arcs=...)`` and returns the ``ProvenanceClosure`` Pydantic model
+    unchanged (like ``_get_lineage_impl``), so upstream field additions
+    reach the wire without a plugin change.
+
+    Args:
+        ml: The ``DerivaML`` instance bound to the catalog.
+        rid: Artifact RID.
+        version: Dataset-root version pin, or ``None`` for the latest.
+        max_executions: Defensive cap on distinct executions expanded.
+        arcs: ``ArcKind`` wire names to walk, or ``None`` for all.
+
+    Returns:
+        ``deriva_ml.execution.provenance.ProvenanceClosure``.
+
+    Raises:
+        ValueError: If ``arcs`` names a value that is not an
+            ``ArcKind``.
+
+    Example:
+        >>> _lookup_provenance_impl(ml, "2-MODEL", None, 500, None)  # doctest: +SKIP
+    """
+    arc_kinds = frozenset(ArcKind(a) for a in arcs) if arcs is not None else None
+    return ml.lookup_provenance(rid, version=version, max_executions=max_executions, arcs=arc_kinds)
+
+
+def _find_feature_producers_impl(
+    ml: Any, dataset_rid: str, version: str | None
+) -> FeatureProducersResponse:
+    """Tool helper for ``deriva_ml_find_feature_producers``.
+
+    Wraps ``ml.find_feature_producers(dataset_rid, version=...)``,
+    re-validates each ``FeatureProducerRecord`` into the wire model via
+    ``model_dump()`` (library-side field drift fails loudly under
+    ``extra="forbid"``), and caps the list at ``_MAX_LIMIT`` per the
+    bounded-response rule.
+
+    Args:
+        ml: The ``DerivaML`` instance bound to the catalog.
+        dataset_rid: RID of the dataset to inspect.
+        version: Dataset version for snapshot-scoped evaluation, or
+            ``None`` for the live catalog.
+
+    Returns:
+        ``FeatureProducersResponse`` -- see
+        ``deriva_ml_mcp_plugin._response_models``.
+
+    Example:
+        >>> _find_feature_producers_impl(ml, "1-DS01", None)  # doctest: +SKIP
+    """
+    records = ml.find_feature_producers(dataset_rid, version=version)
+    page = records[:_MAX_LIMIT]
+    return FeatureProducersResponse(
+        dataset_rid=dataset_rid,
+        version=version,
+        count=len(page),
+        truncated=len(records) > _MAX_LIMIT,
+        producers=[FeatureProducerEntry(**r.model_dump()) for r in page],
+    )

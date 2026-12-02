@@ -46,6 +46,7 @@ from deriva_ml_mcp_plugin._response_models import (
     WorkflowListResponse,
     WorkflowSummary,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.ml_context import get_ml
 
 if TYPE_CHECKING:
@@ -233,7 +234,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_list_workflows(
         hostname: str,
         catalog_id: str,
@@ -344,7 +345,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_get_workflow(
         hostname: str,
         catalog_id: str,
@@ -406,7 +407,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_find_workflow_by_url(
         hostname: str,
         catalog_id: str,
@@ -470,7 +471,7 @@ def register(ctx: PluginContext) -> None:
     # failures through _error_envelope.
     # ------------------------------------------------------------------
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False, idempotent=True)
     async def deriva_ml_create_workflow(
         hostname: str,
         catalog_id: str,
@@ -669,7 +670,7 @@ def register(ctx: PluginContext) -> None:
                 workflow_type=normalized_types,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True, idempotent=True)
     async def deriva_ml_update_workflow(
         hostname: str,
         catalog_id: str,

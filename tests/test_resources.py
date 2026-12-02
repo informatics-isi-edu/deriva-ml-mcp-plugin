@@ -167,7 +167,7 @@ def test_register_adds_all_resources(resource_ctx, capturing_mcp):
 
     Three static cold-start resources (``deriva://deriva-ml/concepts``,
     ``deriva://deriva-ml/getting-started``, and
-    ``deriva://deriva-ml/primer``) plus 15 catalog-scoped ML resource
+    ``deriva://deriva-ml/primer``) plus 19 catalog-scoped ML resource
     templates. The cold-start resources expose the same content as the
     matching MCP prompts -- a second discovery channel for
     resource-walking clients. See ``resources/ml.py`` register() preamble
@@ -192,6 +192,8 @@ def test_register_adds_all_resources(resource_ctx, capturing_mcp):
         # Round C (plugin#26) forward-lineage + multirun-status resources.
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}",
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status",
+        # Provenance closure (mirrors deriva_ml_lookup_provenance).
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}",
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/features/{table_name}",
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/asset/{asset_rid}",
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}",
@@ -1451,6 +1453,43 @@ async def test_ml_lineage_forward_error_path_is_silent(resource_ctx, capturing_m
             )
         )
     assert out == {"error": "not consumption-shaped", "error_type": "RuntimeError"}
+    assert mock_audit.call_count == 0
+
+
+# ---------------------------------------------------------------------------
+# deriva-ml/provenance/{rid}
+# ---------------------------------------------------------------------------
+
+_PROVENANCE_URI = "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}"
+
+
+async def test_ml_provenance_success(resource_ctx, capturing_mcp, mock_ml):
+    """Same wire shape as the deriva_ml_lookup_provenance tool. The
+    resource has no overrides: latest version, every arc, the default
+    ``max_executions=500`` cap."""
+    from deriva_ml.execution.lineage import RootDescriptor
+    from deriva_ml.execution.provenance import ProvenanceClosure
+
+    mock_ml.lookup_provenance.return_value = ProvenanceClosure(
+        root=RootDescriptor(rid="2-MOD1", type="Asset"), executions_visited=0
+    )
+    out = json.loads(
+        await capturing_mcp.resources[_PROVENANCE_URI](hostname="h", catalog_id="1", rid="2-MOD1")
+    )
+    assert out["root"]["rid"] == "2-MOD1"
+    assert out["traversal_complete"] is True
+    mock_ml.lookup_provenance.assert_called_once_with(
+        "2-MOD1", version=None, max_executions=500, arcs=None
+    )
+
+
+async def test_ml_provenance_error_path_is_silent(resource_ctx, capturing_mcp, mock_ml):
+    mock_ml.lookup_provenance.side_effect = RuntimeError("Workflow RIDs are not lineage-shaped")
+    with patch("deriva_ml_mcp_plugin._helpers.audit_event") as mock_audit:
+        out = json.loads(
+            await capturing_mcp.resources[_PROVENANCE_URI](hostname="h", catalog_id="1", rid="1-WF")
+        )
+    assert out == {"error": "Workflow RIDs are not lineage-shaped", "error_type": "RuntimeError"}
     assert mock_audit.call_count == 0
 
 

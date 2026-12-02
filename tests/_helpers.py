@@ -17,10 +17,13 @@ Public API:
     _server_reachable: Quick TCP probe to
         ``${DERIVA_HOST:-localhost}:443``; used by integration test
         modules in their ``pytestmark`` ``skipif`` gate.
+    McpTestClient: Wrapper over an MCP ``ClientSession`` connected to
+        the in-process test server; used by the integration suite.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 from contextlib import contextmanager
@@ -170,3 +173,82 @@ def _server_reachable() -> bool:
         return result == 0
     except Exception:
         return False
+
+
+class McpTestClient:
+    """Thin wrapper over an MCP ``ClientSession`` for integration tests.
+
+    Calls go through the real MCP protocol (in-memory transport) to a
+    ``deriva-mcp-core`` server with this plugin loaded by its entry
+    point, so argument validation against the advertised JSON schema,
+    tool/resource dispatch, and result serialization are all exercised.
+
+    Attributes:
+        session: The connected ``mcp.ClientSession``.
+
+    Example:
+        >>> out = await mcp.call("deriva_ml_list_datasets", hostname=h, catalog_id=c)  # doctest: +SKIP
+        >>> out["count"]  # doctest: +SKIP
+        0
+    """
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+
+    async def call_raw(self, tool: str, /, **arguments: Any) -> Any:
+        """Call a tool and return the raw ``CallToolResult``.
+
+        Args:
+            tool: Tool name (positional-only, so a tool argument may be called ``name``).
+            **arguments: Tool arguments (JSON-serializable).
+
+        Returns:
+            The ``mcp.types.CallToolResult``.
+
+        Example:
+            >>> result = await mcp.call_raw("deriva_ml_lookup_provenance", rid="1-X")  # doctest: +SKIP
+            >>> result.isError  # doctest: +SKIP
+            True
+        """
+        return await self.session.call_tool(tool, arguments)
+
+    async def call(self, tool: str, /, **arguments: Any) -> Any:
+        """Call a tool and return its JSON payload (decoded).
+
+        Plugin tools report failures as an ``{"error": ...}`` payload, not
+        as a protocol error, so this returns that payload too; it only
+        fails when the server itself rejects the call.
+
+        Args:
+            tool: Tool name (positional-only, so a tool argument may be called ``name``).
+            **arguments: Tool arguments (JSON-serializable).
+
+        Returns:
+            The decoded JSON payload.
+
+        Raises:
+            AssertionError: If the server returned a protocol-level error.
+
+        Example:
+            >>> out = await mcp.call("deriva_ml_list_workflows", hostname=h, catalog_id=c)  # doctest: +SKIP
+        """
+        result = await self.call_raw(tool, **arguments)
+        assert not result.isError, f"{tool} protocol error: {result.content}"
+        return json.loads(result.content[0].text)
+
+    async def read(self, uri: str) -> Any:
+        """Read a resource and return its JSON payload (decoded).
+
+        Args:
+            uri: Concrete resource URI.
+
+        Returns:
+            The decoded JSON payload.
+
+        Example:
+            >>> out = await mcp.read(f"deriva://catalog/{h}/{c}/deriva-ml/workflows")  # doctest: +SKIP
+        """
+        from pydantic import AnyUrl
+
+        result = await self.session.read_resource(AnyUrl(uri))
+        return json.loads(result.contents[0].text)

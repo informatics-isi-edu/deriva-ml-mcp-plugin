@@ -117,6 +117,10 @@ _EXECUTION_TOOLS = frozenset(
         # multirun_status_summary.
         "deriva_ml_find_executions_consuming",
         "deriva_ml_multirun_status",
+        # Provenance closure + feature leg over deriva-ml's
+        # lookup_provenance (#383) / find_feature_producers (#370/#385).
+        "deriva_ml_lookup_provenance",
+        "deriva_ml_find_feature_producers",
     }
 )
 
@@ -234,6 +238,9 @@ _ML_RESOURCE_URIS = frozenset(
         # deriva_ml_multirun_status; shared _impl helpers).
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}",
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status",
+        # Provenance closure resource (mirrors deriva_ml_lookup_provenance;
+        # shared _lookup_provenance_impl helper).
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}",
         # v3.3 dataset-spec resource (mirrors deriva_ml_get_dataset_spec tool).
         "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/spec",
         # bag-preview resource (mirrors deriva_ml_bag_info tool, current

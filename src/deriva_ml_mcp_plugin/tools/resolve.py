@@ -26,6 +26,7 @@ from deriva_mcp_core import deriva_call
 
 from deriva_ml_mcp_plugin._helpers import _error_envelope
 from deriva_ml_mcp_plugin._response_models import DescribeRidResponse
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.ml_context import get_ml
 
 if TYPE_CHECKING:
@@ -117,7 +118,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_describe_rid(
         hostname: str,
         catalog_id: str,

@@ -37,6 +37,7 @@ from deriva_ml_mcp_plugin._response_models import (
     ReindexRowsResponse,
     ReindexVocabulariesResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 
 if TYPE_CHECKING:
     from deriva_mcp_core.plugin.api import PluginContext
@@ -62,7 +63,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_reindex_vocabularies(
         hostname: str,
         catalog_id: str,
@@ -133,7 +134,7 @@ def register(ctx: PluginContext) -> None:
                 audit=False,  # not a catalog mutation
             )
 
-    @ctx.tool(mutates=False)
+    @ml_tool(ctx, mutates=False)
     async def deriva_ml_reindex_rows(
         hostname: str,
         catalog_id: str,

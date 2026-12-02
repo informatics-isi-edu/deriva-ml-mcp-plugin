@@ -870,3 +870,225 @@ async def test_multirun_status_error_envelope(execution_ctx, capturing_mcp, mock
         )
     )
     assert payload == {"error": "1-XX is not a workflow", "error_type": "RuntimeError"}
+
+
+# ---------------------------------------------------------------------------
+# lookup_provenance (transitive closure over deriva-ml#383)
+# ---------------------------------------------------------------------------
+
+
+def _make_closure() -> object:
+    """Build a small real ``ProvenanceClosure``: one root execution and one gap."""
+    from deriva_ml.execution.lineage import ExecutionSummary, RootDescriptor
+    from deriva_ml.execution.provenance import (
+        ArcKind,
+        GapKind,
+        ProvenanceArc,
+        ProvenanceClosure,
+        ProvenanceExecution,
+        ProvenanceGap,
+    )
+
+    return ProvenanceClosure(
+        root=RootDescriptor(rid="2-MOD1", type="Asset"),
+        executions={
+            "1-TRN1": ProvenanceExecution(
+                execution=ExecutionSummary(
+                    rid="1-TRN1", description="train", workflow=None, status="Uploaded"
+                ),
+                arcs=[ProvenanceArc(kind=ArcKind.root, depth=0)],
+            )
+        },
+        gaps=[
+            ProvenanceGap(
+                kind=GapKind.unpinned_input,
+                subject_rid="1-TRN1",
+                detail="consumed dataset without a version pin",
+            )
+        ],
+        executions_visited=1,
+    )
+
+
+async def test_lookup_provenance_success(execution_ctx, capturing_mcp, mock_ml):
+    """The ProvenanceClosure passes through unchanged, and the wire arc
+    names reach the library as an ``ArcKind`` frozenset."""
+    from deriva_ml.execution.provenance import ArcKind
+
+    mock_ml.lookup_provenance.return_value = _make_closure()
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_lookup_provenance"](
+            hostname="h",
+            catalog_id="1",
+            rid="2-MOD1",
+            version="1.2.0",
+            max_executions=50,
+            arcs=["consumption", "version_authorship"],
+        )
+    )
+    assert out["root"]["rid"] == "2-MOD1"
+    assert out["executions"]["1-TRN1"]["arcs"][0]["kind"] == "root"
+    assert out["gaps"] == [
+        {
+            "kind": "unpinned_input",
+            "subject_rid": "1-TRN1",
+            "detail": "consumed dataset without a version pin",
+        }
+    ]
+    assert out["traversal_complete"] is True
+    mock_ml.lookup_provenance.assert_called_once_with(
+        "2-MOD1",
+        version="1.2.0",
+        max_executions=50,
+        arcs=frozenset({ArcKind.consumption, ArcKind.version_authorship}),
+    )
+
+
+async def test_lookup_provenance_defaults(execution_ctx, capturing_mcp, mock_ml):
+    """Omitted args reach the library as its own defaults: latest version,
+    every arc (``arcs=None``), ``max_executions=500``."""
+    mock_ml.lookup_provenance.return_value = _make_closure()
+    await capturing_mcp.tools["deriva_ml_lookup_provenance"](
+        hostname="h", catalog_id="1", rid="2-MOD1"
+    )
+    mock_ml.lookup_provenance.assert_called_once_with(
+        "2-MOD1", version=None, max_executions=500, arcs=None
+    )
+
+
+async def test_lookup_provenance_unknown_arc_is_error(execution_ctx, capturing_mcp, mock_ml):
+    """An arc name that is not an ArcKind is rejected before any catalog
+    call and surfaces as the standard error envelope."""
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_lookup_provenance"](
+            hostname="h", catalog_id="1", rid="2-MOD1", arcs=["ancestry"]
+        )
+    )
+    assert out["error_type"] == "ValueError"
+    assert "ancestry" in out["error"]
+    mock_ml.lookup_provenance.assert_not_called()
+
+
+async def test_lookup_provenance_error_envelope(execution_ctx, capturing_mcp, mock_ml):
+    """Library errors (bad RID kind, unknown version) wrap as
+    ``{"error": ...}`` with no audit row (read tool)."""
+    mock_ml.lookup_provenance.side_effect = RuntimeError("Workflow RIDs are not lineage-shaped")
+    with _patch_execution_audit() as mock_audit:
+        out = json.loads(
+            await capturing_mcp.tools["deriva_ml_lookup_provenance"](
+                hostname="h", catalog_id="1", rid="1-WF"
+            )
+        )
+    assert out == {"error": "Workflow RIDs are not lineage-shaped", "error_type": "RuntimeError"}
+    assert mock_audit.call_count == 0
+
+
+def test_arc_kind_names_match_library_enum():
+    """The tool's ``arcs`` Literal must list exactly the library's
+    ArcKind values, so a new upstream arc fails here instead of going
+    unexposed (or a removed one being advertised)."""
+    from typing import get_args
+
+    from deriva_ml.execution.provenance import ArcKind
+
+    from deriva_ml_mcp_plugin.tools.execution.read import ArcKindName
+
+    assert set(get_args(ArcKindName)) == {a.value for a in ArcKind}
+
+
+# ---------------------------------------------------------------------------
+# find_feature_producers (feature leg of provenance, deriva-ml#370/#385)
+# ---------------------------------------------------------------------------
+
+
+async def test_find_feature_producers_success(execution_ctx, capturing_mcp, mock_ml):
+    """Records re-validate into the wire model; a null execution_rid (a
+    provenance gap) is reported, not dropped."""
+    from deriva_ml.feature import FeatureProducerRecord
+
+    mock_ml.find_feature_producers.return_value = [
+        FeatureProducerRecord(
+            execution_rid="1-GRD1", feature_name="Diagnosis", element_type="Image", value_count=550
+        ),
+        FeatureProducerRecord(
+            execution_rid=None, feature_name="Quality", element_type="Image", value_count=7
+        ),
+    ]
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_find_feature_producers"](
+            hostname="h", catalog_id="1", dataset_rid="1-DS01", version="2.0.0"
+        )
+    )
+    assert out == {
+        "dataset_rid": "1-DS01",
+        "version": "2.0.0",
+        "count": 2,
+        "truncated": False,
+        "producers": [
+            {
+                "execution_rid": "1-GRD1",
+                "feature_name": "Diagnosis",
+                "element_type": "Image",
+                "value_count": 550,
+            },
+            {
+                "execution_rid": None,
+                "feature_name": "Quality",
+                "element_type": "Image",
+                "value_count": 7,
+            },
+        ],
+    }
+    mock_ml.find_feature_producers.assert_called_once_with("1-DS01", version="2.0.0")
+
+
+async def test_find_feature_producers_empty_live(execution_ctx, capturing_mcp, mock_ml):
+    """No bindings -> count 0 (not an error); default version=None means
+    the live catalog."""
+    mock_ml.find_feature_producers.return_value = []
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_find_feature_producers"](
+            hostname="h", catalog_id="1", dataset_rid="1-DS01"
+        )
+    )
+    assert out == {
+        "dataset_rid": "1-DS01",
+        "version": None,
+        "count": 0,
+        "truncated": False,
+        "producers": [],
+    }
+    mock_ml.find_feature_producers.assert_called_once_with("1-DS01", version=None)
+
+
+async def test_find_feature_producers_truncates_at_max_limit(execution_ctx, capturing_mcp, mock_ml):
+    """More than _MAX_LIMIT groups -> first _MAX_LIMIT returned, truncated=True."""
+    from deriva_ml.feature import FeatureProducerRecord
+
+    from deriva_ml_mcp_plugin._helpers import _MAX_LIMIT
+
+    mock_ml.find_feature_producers.return_value = [
+        FeatureProducerRecord(
+            execution_rid=f"1-{i:04X}", feature_name="F", element_type="Image", value_count=1
+        )
+        for i in range(_MAX_LIMIT + 5)
+    ]
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_find_feature_producers"](
+            hostname="h", catalog_id="1", dataset_rid="1-DS01"
+        )
+    )
+    assert out["count"] == _MAX_LIMIT
+    assert out["truncated"] is True
+    assert len(out["producers"]) == _MAX_LIMIT
+
+
+async def test_find_feature_producers_error_envelope(execution_ctx, capturing_mcp, mock_ml):
+    """A non-dataset RID propagates as the standard error envelope."""
+    mock_ml.find_feature_producers.side_effect = RuntimeError("1-XX is not a dataset")
+    out = json.loads(
+        await capturing_mcp.tools["deriva_ml_find_feature_producers"](
+            hostname="h", catalog_id="1", dataset_rid="1-XX"
+        )
+    )
+    assert out == {"error": "1-XX is not a dataset", "error_type": "RuntimeError"}

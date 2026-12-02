@@ -60,6 +60,7 @@ from deriva_ml_mcp_plugin._response_models import (
     ReleaseDatasetResponse,
     UpdateDatasetResponse,
 )
+from deriva_ml_mcp_plugin._tooling import ml_tool
 from deriva_ml_mcp_plugin.tools.dataset.read import _summarize_dataset
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ def register(ctx: PluginContext) -> None:
         >>> register(ctx)  # doctest: +SKIP
     """
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_create_dataset(
         hostname: str,
         catalog_id: str,
@@ -183,7 +184,7 @@ def register(ctx: PluginContext) -> None:
                 dataset_types=dataset_types or [],
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True)
     async def deriva_ml_delete_dataset(
         hostname: str,
         catalog_id: str,
@@ -255,7 +256,7 @@ def register(ctx: PluginContext) -> None:
                 recursive=recurse,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_add_dataset_members(
         hostname: str,
         catalog_id: str,
@@ -380,7 +381,7 @@ def register(ctx: PluginContext) -> None:
                 attempted_count=added_count,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True)
     async def deriva_ml_delete_dataset_members(
         hostname: str,
         catalog_id: str,
@@ -472,7 +473,7 @@ def register(ctx: PluginContext) -> None:
                 attempted_count=removed_count,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=True, idempotent=True)
     async def deriva_ml_update_dataset(
         hostname: str,
         catalog_id: str,
@@ -649,7 +650,7 @@ def register(ctx: PluginContext) -> None:
                 },
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_add_dataset_element_type(
         hostname: str,
         catalog_id: str,
@@ -705,7 +706,7 @@ def register(ctx: PluginContext) -> None:
                 table_name=table_name,
             )
 
-    @ctx.tool(mutates=True)
+    @ml_tool(ctx, mutates=True, destructive=False)
     async def deriva_ml_release_dataset(
         hostname: str,
         catalog_id: str,

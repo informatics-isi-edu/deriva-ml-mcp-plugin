@@ -6,125 +6,14 @@ See [`../CLAUDE.md`](../CLAUDE.md) for shared workspace conventions: `uv` for ev
 Google-style docstrings with examples, no backwards-compat shims, no over-engineering,
 shared `bump-version` rules, and standard `pytest` / `ruff` invocations.
 
-## Project Overview
-
-`deriva-ml-mcp-plugin` is a plugin for [`deriva-mcp-core`](../deriva-mcp-core) that exposes
-DerivaML domain workflows (datasets, features, workflows, executions) as MCP tools
-and resources. The plugin is discovered via the `deriva_mcp.plugins` entry-point
-group at server startup.
-
 ## Architecture
 
-Current shape (v1.1.x):
-
-```
-src/deriva_ml_mcp_plugin/
-├── plugin.py            # register(ctx) entry point -- dispatches to module registrars
-├── ml_context.py        # The single helper that builds a DerivaML from core's credential
-├── _helpers.py          # _error_envelope, _paginate, _read_rid, _table_qname,
-│                        # _table_to_dict, _MAX_LIMIT (shared)
-├── prompts.py           # 3 MCP prompts (deriva_ml_concepts /
-│                        #   _getting_started / _primer) + the
-│                        #   deriva_ml_primer + deriva_ml_get_guide orientation tools
-├── tools/               # Per-domain tool modules (53 tools total)
-│   ├── dataset/         #   20 tools, split into focused submodules:
-│   │   ├── __init__.py  #     register aggregator + helper re-exports
-│   │   ├── read.py      #     12 read tools + shared helpers
-│   │   ├── mutate.py    #     7 mutation tools
-│   │   └── complex.py   #     1 complex tool (denormalize)
-│   ├── feature.py       #    6 tools
-│   ├── workflow.py      #    5 tools
-│   ├── execution/       #   10 read-only tools (lifecycle is local Python)
-│   ├── asset.py         #    5 tools
-│   ├── vocabulary.py    #    1 tool (deriva_ml_create_vocabulary)
-│   ├── maintenance.py   #    2 tools (reindex_vocabularies, reindex_rows)
-│   ├── resolve.py       #    1 tool (deriva_ml_describe_rid -- RID -> kind + routing)
-│   └── auth.py          #    1 tool (deriva_ml_check_authentication -- whoami pre-flight)
-└── resources/           # MCP resources + per-user RAG
-    ├── ml.py            #   21 resources (18 catalog-scoped under
-    │                    #   deriva://catalog/{h}/{c}/deriva-ml/... + 3 static)
-    └── rag.py           #   1 GitHub doc source +
-                         #   read-through per-user-per-RID writers (Dataset/Workflow/Execution,
-                         #   warmed on list/get/find + surgically on mutate; no on-connect pass)
-                         # + 1 catalog-public on_catalog_connect hook (vocabularies)
-```
-
-History: Phase 0 shipped `plugin.py` and the empty `tools/`/`resources/`
-package markers. `ml_context.py` arrived in Phase 1; the domain tool
-modules in Phases 2-5; `resources/ml.py` and `resources/rag.py` in
-Phase 6; v1.0 polish added `prompts.py` + the `deriva_ml_*` tool name
-prefix; v1.1 added vocabulary RAG indexing + `tools/vocabulary.py` (renamed to
-`tools/maintenance.py` in v1.4 when `deriva_ml_reindex_rows` joined it) +
-the discovery-pattern prompt section; v1.x split `tools/dataset.py`
-into a focused-submodule package.
-
-**Per-user RAG safety.** `resources/rag.py` does NOT use
-`ctx.rag_dataset_indexer(...)` -- that API produces a single global
-enriched source shared across users (`enriched:{host}:{cat}:{schema}:{table}`),
-which leaks data for any catalog table where rows have user-specific
-ACLs. Instead, the plugin writes these rows via direct
-`store.delete_source + store.add` calls (from the read-through and
-mutate paths, not an on-connect hook) so each user's chunks land under
-per-RID source names of the shape
-`data:{host}:{cat}:{user_id}:{table}:{rid}` (v1.3) and ACL is applied
-at fetch time using the calling user's credential. The `data:` prefix
-keeps upstream's `rag_search` user-id filter in play (it accepts both
-the legacy bulk form `data:{host}:{cat}:{user_id}` and prefix-match
-on the per-RID form). The plugin-level test
-`test_register_does_not_use_rag_dataset_indexer` pins the unsafe-API
-ban; `test_data_sources_use_per_rid_naming` pins the v1.3 source-name
-shape; future commits accidentally calling the unsafe API or
-regressing the source-name shape will fail CI.
-
-**Read-through (index-on-find) indexing (v1.5).** Dataset / Workflow /
-Execution rows are NO LONGER bulk-indexed on connect (the three
-first-connect passes were removed in v1.5 because they re-fetched and
-re-embedded every visible row on every catalog connect). A row's chunk
-is warmed lazily instead: the list/get/find tools call
-`_index_rows_on_find(...)` after a read to schedule a best-effort
-re-index for each row just seen (in the order the read returned them --
-there is NO newest-first sort), and each mutating tool calls
-`_reindex_<entity>` surgically right after its catalog mutation
-succeeds. Both paths write per-RID sources of the shape
-`data:{host}:{cat}:{user_id}:{table}:{rid}`. The re-index is
-best-effort: any failure is logged but does NOT propagate to the
-tool's success path (the catalog mutation already succeeded). The
-audit event always fires before the re-index call so audit captures
-the success regardless of cache state. Result: a row becomes
-`rag_search`-able once it's been listed/fetched (which warms it) or
-the moment the calling user creates/mutates it.
-
-**Cross-user freshness gap (v1.4 — known limitation).** The
-read-through warm and surgical re-index cover only the rows the calling
-user has read or mutated under their OWN credential. They do NOT
-propagate across users: when user A mutates a dataset visible to user
-B, B's per-user sources stay stale until B next lists/fetches that row
-(or resyncs). Same gap applies to mutations from non-MCP clients
-(Chaise UI, ERMrest direct). The manual bridge is
-`deriva_ml_reindex_rows(hostname, catalog_id, target=None)` in
-`tools/maintenance.py` -- the "warm everything for this catalog now"
-button, re-running `_reindex_*` over every visible row for the calling
-user (target=None) or one (target="dataset:1-AAAA"). The
-`deriva_ml_getting_started` prompt documents the verify-with-`get_*`
-recovery pattern for shared-visible rows. Automatic cross-user fan-out
-is deferred per the design discussion in #9 -- the load profile is
-deployment-specific and no demand signal yet.
-
-Vocabularies are the documented exception: vocab content is catalog-
-public (no per-user ACL), so the plugin writes vocab terms directly
-to the vector store under a custom `vocab:{host}:{cat}:{schema}.{table}`
-prefix that bypasses upstream's `data:` user-id filter and serves
-chunks to all users in the catalog. See `resources/rag.py`'s module
-docstring for the full rationale.
-
-ML-kind doc_types (issue #7, resolved plugin-side): because the
-plugin writes chunks directly to the store, it tags them
-`ml-dataset` / `ml-workflow` / `ml-execution` / `ml-vocab` so
-`rag_search(doc_type=...)` filters by kind. deriva-mcp-core#2
-(`index_table_data` doc_type parameter) no longer blocks anything
-here -- it remains open for plugins that use that path. Rows
-indexed before the tags shipped carry the legacy `catalog-data`
-doc_type until re-indexed (read-through refresh / reindex tools).
+**Per-user RAG safety.** Never call `ctx.rag_dataset_indexer(...)` -- it
+writes one global source shared across users and leaks rows with
+per-user ACLs. The RAG indexing design (per-RID `data:` sources,
+read-through warming, the cross-user freshness gap, the `vocab:`
+exception, ML-kind doc_types) is in
+[`src/deriva_ml_mcp_plugin/CLAUDE.md`](src/deriva_ml_mcp_plugin/CLAUDE.md).
 
 **Boundary rules.** This plugin **never** duplicates anything that lives in
 `deriva-mcp-core`:
@@ -144,6 +33,14 @@ Inherited from `deriva-mcp-core`'s plugin authoring guide
 
 - Every tool registered with explicit `mutates=True` or `mutates=False`. Omitting
   raises `TypeError` at server startup.
+- Register tools with `@ml_tool(ctx, mutates=...)` from `_tooling.py`, never
+  `@ctx.tool(...)` directly. It turns each docstring `Args:` entry into that
+  parameter's JSON-schema `description` (and drops the `Args:` section from
+  the tool description, so it isn't sent twice), and sets MCP annotations:
+  `readOnlyHint` for reads; mutating tools must pass `destructive=True|False`
+  and may pass `idempotent=True`. So every tool parameter needs an `Args:`
+  entry (`hostname` / `catalog_id` have shared defaults);
+  `tests/test_integration_server.py` checks the served schemas.
 - Wrap DERIVA I/O in `with deriva_call():` from `deriva_mcp_core`.
 - Every `mutates=True` tool emits `audit_event(...)` on both success and failure.
 - Audit event names use the `<plugin>_<operation>` convention: `deriva_ml_<op>`
@@ -159,8 +56,8 @@ Inherited from `deriva-mcp-core`'s plugin authoring guide
   event loop and starves the host's permission/heartbeat machinery. Symptom:
   intermittent silent tool rejections in clients (the host's permission stream
   closes mid-flight; pending tool calls reject with "user doesn't want to
-  proceed" even though no user action occurred). See
-  Development Gotchas → "Sync calls in async tools" for history.
+  proceed" even though no user action occurred).
+  `tests/test_async_thread_wrap.py` enforces this structurally.
 
 ## Naming conventions (provenance: which plugin does a name come from?)
 
@@ -217,11 +114,6 @@ embed `{host}:{cat}` in the source name so same-prefix content from
 different catalogs never collides. GitHub doc sources are named
 `deriva-ml-docs` / `deriva-ml-mcp-docs` (the `-docs` suffix + `deriva-ml`
 token make them self-identifying).
-
-**Entry-point name == package name.** The `deriva_mcp.plugins`
-entry-point name is `deriva-ml-mcp-plugin` (matches the PyPI/package name), so
-the deriva-docker `DERIVA_MCP_PLUGIN_ALLOWLIST` value works without the
-name-vs-package confusion. (See Development Gotchas for the war story.)
 
 ## Stateless / bounded-resource rule for MCP operations
 
@@ -280,21 +172,6 @@ cluster is the staged-execution lifecycle
 per-server SQLite manifest state from deriva-ml's
 ``Execution._manifest_store``; deprecating that pair and moving it
 to a ``work-with-executions`` skill is the load-bearing fix.
-
-## Out of Scope: Local Storage Management
-
-The deriva-ml 1.46 cache/storage APIs (`list_cached_bags`,
-`list_cached_assets`, `delete_cached_bag`, `delete_cached_asset`,
-`clear_cache`, `clean_execution_dirs`, `get_storage_summary`) are
-**deliberately not exposed** as MCP tools or resources. They operate
-on the filesystem of the machine where the deriva-ml Python library
-runs — the user's machine — and this plugin's server does not share
-that filesystem. Storage management is the `manage-deriva-storage`
-skill's job (it runs Python locally). Do not add `storage/*`
-resources or cache-cleanup tools here; see
-[`docs/adr/0001-local-storage-management-out-of-mcp-scope.md`](docs/adr/0001-local-storage-management-out-of-mcp-scope.md)
-for the full decision, including the recorded tension with the
-pre-existing `deriva_ml_cache_dataset` / `bag_info` cache fields.
 
 ## Tool / Resource Dual-Mode Policy
 
@@ -362,145 +239,8 @@ When adding a new shared helper:
    `payload.model_dump_json(by_alias=True)` (the `by_alias=True` flag
    handles fields like `AssetTableRef.schema_` that alias to wire keys
    like `"schema"`).
-5. The intermediate `_summarize_*` helpers (e.g. `_summarize_dataset`)
-   still return `dict[str, Any]` — they're called from many ad-hoc payload
-   sites and converting at every call site is out of scope for v1.6 (PR 2
-   in the v2.0 sprint will sweep those). The list response helpers
-   construct the model from the dicts these helpers produce:
-   `DatasetSummary(**_summarize_dataset(d))`.
 
-v2.0 (PR 2 of #6) extended the Pydantic coverage to two more shapes
-and shipped two breaking wire-shape changes:
-
-- `_get_execution_detail_impl` is now Pydantic-typed (`ExecutionDetail`
-  with `ExecutionInputs` / `ExecutionOutputs` / `ExecutionExperiment`
-  sub-models). Wire shape: same nested structure as v1.x, but the
-  `experiment` field is now ALWAYS present (set to `null` when the
-  execution is not a Hydra-driven experiment) instead of conditionally
-  omitted. Consumers that did `if "experiment" in payload:` should
-  switch to `if payload.get("experiment") is not None:`.
-- The `deriva_ml_get_dataset` tool wrapper now returns the same wire
-  shape as the `deriva://catalog/{h}/{c}/ml/dataset/{rid}` resource:
-  the field is `version_history` (was `history` in v1.x), and it's
-  always present (empty list when `include_history=False`). This
-  unifies the tool + resource shapes so consumers can switch freely
-  between them.
-
-v2.1 introduced `PreflightCountResponse` — one shared model used by
-the `preflight_count=True` branch of every paginated tool. Removes
-the DRY violation where each paginated tool built the same
-`{total_count, entities_fetched, action_required}` dict inline.
-The model uses `extra="allow"` to permit per-call-site context
-fields (`element_table`, `mode`, `dataset_rid`).
-
-v2.2 swept the `_summarize_*` building-block helpers to return
-Pydantic instances (`DatasetSummary`, `WorkflowSummary`,
-`ExecutionSummary`, `FeatureSummary`, `AssetSummary`). Consumers
-that previously dict-accessed the summary now use attribute access
-or call `.model_dump()` to get a plain dict back. Ad-hoc payload
-sites (parents/children in `deriva_ml_list_dataset_relations`,
-inline sub-payloads in `deriva_ml_find_workflow_executions` /
-`_list_execution_children` / `_list_execution_parents`) call
-`.model_dump()` to bridge to the surrounding `json.dumps(...)`. The
-RAG indexer's `_fetch_*_rows` and `_reindex_*` helpers were updated
-to use `.model_dump(mode="json")` (replaces the v1.x
-`json.loads(json.dumps(row, default=str))` round-trip; cleaner
-single-call coercion of datetimes etc.).
-
-v2.3 retired the four ad-hoc payload sites listed in the v2.2 note.
-Each wrapper now constructs a named Pydantic model and serializes
-via `.model_dump_json(by_alias=True)`:
-
-- `deriva_ml_find_workflow_executions` reuses `ExecutionListResponse`
-  (its response is shape-identical to `_list_executions_impl`'s,
-  just filtered by workflow).
-- `deriva_ml_list_execution_children` returns `ExecutionChildrenResponse`
-  (`{parent_rid, recurse, count, children: list[ExecutionSummary]}`).
-- `deriva_ml_list_execution_parents` returns `ExecutionParentsResponse`
-  (`{child_rid, recurse, count, parents: list[ExecutionSummary]}`).
-- `deriva_ml_list_dataset_relations` returns `DatasetRelationsResponse`
-  with all-optional fields (`parents`, `parents_truncated`,
-  `children`, `children_truncated`, `warning`). The wrapper passes
-  `exclude_none=True` to `model_dump_json` so the v1.x wire shape
-  is preserved -- when `direction="parents"` the response has no
-  `children`/`children_truncated` keys at all (not present as
-  `null`). The conditional-key contract is documented on the model
-  docstring.
-
-v3.0 swept the mutating-tool response shapes. Every `mutates=True`
-tool now returns a named Pydantic response model with a
-`Literal[...]` `status` discriminator and `extra="forbid"`. The
-discriminator vocabulary was normalized -- the generic `"success"`
-status was retired in favor of operation-specific verbs (`created`,
-`added`, `removed`, `incremented`, `cached`, `split`). Idempotent
-no-ops on `start_execution` / `abort_execution` are now signaled
-via dedicated status values (`already_running` / `already_aborted`)
-instead of an optional `note` field. `update_dataset`'s
-conditional-key fields (`dataset_types`, `added`, `removed`) are
-now always present (`null` when the description-only branch ran).
-`cache_dataset` nests upstream bag-info keys under a `bag_info`
-field instead of spreading them top-level.
-
-v3.0 wire-break migration map for clients:
-
-- `add_dataset_members`: `status="success"` -> `status="added"`.
-- `delete_dataset_members`: `status="success"` -> `status="removed"`.
-- `add_dataset_element_type`: `status="success"` -> `status="created"`.
-- `increment_dataset_version`: `status="success"` -> `status="incremented"`.
-- `cache_dataset`: `status="success"` -> `status="cached"`; bag-info
-  keys moved from top-level to `payload["bag_info"][<key>]`.
-- `split_dataset`: `status="success"` -> `status="split"`.
-- `start_execution` no-op: `{"status": "running", "note": "already running"}`
-  -> `{"status": "already_running"}`.
-- `abort_execution` no-op: `{"status": "aborted", "note": "already aborted"}`
-  -> `{"status": "already_aborted", "reason": null}`.
-- `update_dataset` description-only edit: `dataset_types` / `added` /
-  `removed` keys are present as `null` instead of being omitted.
-- `abort_execution`: `reason` is always present (`null` when no
-  reason was given) instead of being omitted on the no-op branch.
-- `create_execution_dataset`: `dataset_types` is always present
-  (`null` when omitted by the caller) instead of being omitted.
-
-This closes PR 3 of #6. The response-shape Pydantic migration is
-complete -- every `_*_impl` helper, every list/detail/summary
-shape, and every mutating-tool response is now Pydantic-typed.
-
-v3.1 exposes three new optional parameters from the deriva-ml v1.31.0
-release through the MCP tool surface:
-
-- `deriva_ml_list_executions`, `deriva_ml_list_datasets`,
-  `deriva_ml_list_workflows` (and `deriva_ml_find_workflow_executions`
-  which shares the executions impl) accept an optional `sort: bool =
-  False`. Default `False` preserves the current RID-ascending order
-  used for stable cursor pagination. `True` returns results
-  newest-first by record creation time (RCT desc) -- recommended for
-  "show me what's recent" queries. The `_list_*_impl` helpers were
-  extended in lockstep so the resource layer (which calls them
-  without `sort=`) keeps its current snapshot stability.
-
-- `deriva_ml_list_feature_values` accepts:
-  - `execution_rids: list[str] | None = None` -- server-side filter
-    to a known set of execution RIDs. Empty list short-circuits.
-    Recommended for cross-execution comparison queries (e.g. "give
-    me the F1 score for each of these 5 runs in one round-trip").
-  - `max_results: int = 50_000` -- caller-controlled cap on rows
-    materialized before pagination. The MCP wrapper translates
-    deriva-ml's `DerivaMLMaterializeLimitExceeded` into a clear
-    error envelope. Behavior tightening: queries that previously
-    OOMed silently now return `{"error": "...exceeds max_results..."}`.
-    Note the deliberate naming asymmetry -- the MCP wire uses
-    `max_results` (LLM-friendly name) and forwards as
-    `materialize_limit=max_results` to deriva-ml (library-internal
-    name).
-
-- `deriva-ml` is now pinned to `>=1.31.0` (was unpinned;
-  audit-flagged deployment risk).
-
-Resource shapes are unchanged. Resources keep RID-ascending defaults
-for snapshot stability; users who want recent-first content use the
-tool with `sort=True`.
-
-This release does NOT add a `compare_metrics` tool. The
+The plugin deliberately has no `compare_metrics` tool. The
 cross-execution comparison workflow is taught at the skill layer
 (`compare-model-runs` skill in `deriva-ml-skills`, follow-up) which
 respects both metric-storage patterns: features-as-scalars (use
@@ -516,7 +256,9 @@ The `_CONCEPTS_GUIDE` constant in `src/deriva_ml_mcp_plugin/prompts.py`
 DELIBERATELY. Both must explain:
 
 - What DerivaML is (one paragraph)
-- The five core abstractions (Dataset, Workflow, Execution, Feature, Asset)
+- How the catalog is organized: an ML schema (Dataset, Workflow, Execution,
+  Feature, controlled vocabularies) and a domain schema, describing a
+  collection of assets
 - The provenance principle (every artifact links to its producing Execution)
 - The vocabulary-extension pattern (use core's `add_term` with `schema="deriva-ml"`)
 
@@ -548,38 +290,32 @@ other side. The matching comment lives in
 `../deriva-ml-skills/CLAUDE.md` under the same section heading so the
 constraint is visible from either repo.
 
-### v3.x update: prompts went from 4 to 2
+### Prompts: three, plus two orientation tools
 
-The plugin originally shipped four prompts; v3.x removed two of them
-when the [Round 2 audit cleanup](https://github.com/informatics-isi-edu/deriva-ml-skills/blob/main/docs/superpowers/plans/2026-05-02-tier-2-audit-cleanup-plan-round-2-refinement.md)
-identified them as architecturally mis-shaped per FastMCP guidance
-(prompts should be user-controlled parameterized templates, not
-static reference documents):
+The plugin ships three prompts: `deriva_ml_concepts` (`_CONCEPTS_GUIDE`),
+`deriva_ml_getting_started` (`_GETTING_STARTED_GUIDE`) and
+`deriva_ml_primer` (the compact operating contract plus a manifest of
+on-demand guides). The `deriva_ml_primer` and `deriva_ml_get_guide`
+TOOLS serve the same text to clients that don't fetch prompts, and the
+primer is also the `deriva://deriva-ml/primer` resource.
 
-- `deriva_ml_workflow_dedup` → content moved to the
-  `deriva_ml_create_workflow` and `deriva_ml_find_workflow_by_url`
-  tool docstrings. Per-tool LLM-trap warnings belong on the trap.
-- `deriva_ml_execution_lifecycle` → per-tool warnings moved to the
-  four lifecycle tools' docstrings (`deriva_ml_start_execution`,
-  `deriva_ml_commit_execution`, `deriva_ml_abort_execution`,
-  `deriva_ml_add_feature_values`); cross-cutting state-machine
-  depth covered by the RAG-indexed `user-guide/executions.md` doc
-  in the deriva-ml repo.
+Two earlier prompts (`deriva_ml_workflow_dedup`,
+`deriva_ml_execution_lifecycle`) were removed as mis-shaped for MCP
+prompts (which should be user-controlled templates, not reference
+documents): per-tool LLM-trap warnings belong on the trap tool's
+docstring, and the execution state machine lives in the RAG-indexed
+`user-guide/executions.md` doc in deriva-ml.
 
-The remaining two prompts (`_CONCEPTS_GUIDE`, `_GETTING_STARTED_GUIDE`)
-serve cold-start orientation for non-Claude-Code clients and have no
-clean alternative without a deriva-mcp-core API addition for plugin-
-contributed server `instructions=` content. The architectural target
-is to migrate them to that field once the API exists; the ask has
-been raised with the deriva-mcp-core maintainer (hook is being added
-upstream; no tracking issue number yet). Until then the two
-remaining prompts are the right home for cold-start orientation.
+The prompts serve cold-start orientation for non-Claude-Code clients
+and have no clean alternative until deriva-mcp-core accepts
+plugin-contributed server `instructions=` content (hook requested
+upstream; no tracking issue number yet).
 
 ### Workaround: cold-start frame inlined in `deriva_ml_list_datasets`
 
-The two cold-start prompts (`deriva_ml_concepts`,
-`deriva_ml_getting_started`) carry the conceptual frame (five
-abstractions, provenance principle, vocabulary-extension pattern,
+The cold-start prompts (`deriva_ml_concepts`,
+`deriva_ml_getting_started`, `deriva_ml_primer`) carry the conceptual frame (catalog
+organization, provenance principle, vocabulary-extension pattern,
 pagination contract). The 2026-05-13 e2e platform test surfaced a
 real symptom of clients ignoring these prompts: the journal author
 saw the deriva-mcp-core server-level `instructions=` string (which
@@ -673,52 +409,38 @@ The CHANGELOG (when we have one — not yet) and any future
 deprecation notes should reference `v0.5.0` as the architectural
 baseline rather than the deleted pre-consolidation tags.
 
+## Testing
+
+`uv run pytest` runs the unit tests only (mocked `DerivaML`,
+`_CapturingMCP`); `uv run pytest -m integration` needs a Deriva server at
+`$DERIVA_HOST` (default `localhost`, i.e. deriva-docker) and takes ~40 s.
+
+The integration suite follows deriva-ml's test-catalog strategy and talks to
+the plugin through a real MCP server:
+
+- **One catalog per session** — `tests/catalog_manager.py`, an adapted copy
+  of deriva-ml's `tests/catalog_manager.py` (deriva-ml doesn't ship it). It
+  resets data between tests and populates lazily (EMPTY → POPULATED →
+  WITH_FEATURES → WITH_DATASETS, one execution per level). When deriva-ml
+  changes its reset table lists or population steps, mirror them here.
+- **Fixtures** (`tests/conftest.py`): `clean_catalog` (reset; writes allowed)
+  and `catalog_with_datasets` (full demo hierarchy, reused, **read-only** —
+  a test that writes to it must set `catalog_manager.state` to POPULATED).
+- **`mcp` fixture** — an in-memory MCP client to one session-scoped
+  `create_server(transport="stdio")` with the plugin loaded by its
+  `deriva-ml` entry point. Use `await mcp.call(tool, **args)` /
+  `mcp.read(uri)`; plugin failures come back as `{"error": ...}` payloads,
+  protocol-level rejections via `mcp.call_raw(...).isError`.
+- `DERIVA_ML_ALLOW_DIRTY` is set by the session fixture, so no env var is
+  needed on the command line.
+- Never hard-code real RIDs; take them from the fixtures (e.g. the
+  `DatasetDescription` from `catalog_with_datasets`).
+
 ## Running Under Docker (deriva-docker)
 
-The plugin is installed into the `deriva-mcp` service of a `deriva-docker`
-deployment via the `DERIVA_MCP_EXTRA_PACKAGES` env var (set in the env file,
-typically `~/.deriva-docker/env/localhost.env`). The README's "Docker
-(deriva-docker)" section is the full recipe; the gotchas:
-
-- **Two packages, both from git:** `deriva-ml@git+...deriva-ml.git@main`
-  and `deriva-ml-mcp-plugin@git+...deriva-ml-mcp-plugin.git@main`. Neither
-  is current on PyPI, and the image installs with
-  `uv pip install --no-sources`, so this repo's `[tool.uv.sources]` is
-  ignored.
-- **Never add a `deriva` (deriva-py) entry.** `deriva-ml` pins deriva-py by
-  commit SHA in its dependencies; a second URL for `deriva` fails the build
-  with "Requirements contain conflicting URLs for package `deriva`".
-- **Entry-point name is `deriva-ml`** — that is the token
-  `DERIVA_MCP_PLUGIN_ALLOWLIST` (in deriva-docker's
-  `deriva/mcp/config/deriva-mcp.env`) must contain.
-- **Use `deriva-mcp`, not `deriva-mcp-test`.** The `-test` variant
-  bind-mounts `<deriva-docker's parent>/deriva-mcp-core/src`; in this
-  workspace layout that path does not exist, so the mount is an empty dir.
-- **Rebuild with `--no-cache`.** The package list is unchanged between
-  rebuilds, so a cached build reuses the old install layer and new commits
-  on `main` silently don't land.
-- **Logs go to syslog, not `docker logs`:**
-  `docker exec deriva-logging tail -f /var/log/shared/deriva-mcp.log`.
-  A healthy start logs `Loaded plugin: deriva-ml`.
-
-`scripts/rebuild-deriva-docker-mcp.sh` wraps the down / `build --no-cache`
-/ up cycle. Its first argument selects an MCP-server **target**:
-`localhost` (deriva-ml plugin only, auths against the in-container
-keycloak → `~/.deriva-docker/env/localhost.env`) or `eye-ai` (eye-ai +
-deriva-ml plugins, auths against `dev.eye-ai.org` →
-`~/.deriva-docker/env/eye-ai.env`). Default is `localhost`. A first
-argument that looks like a path (contains `/` or ends in `.env`) is used
-verbatim. `DERIVA_MCP_SERVICE` overrides the service (default
-`deriva-mcp`). When `deriva-docker` ships final support for this plugin, the
-helper script and this section will be replaced by the canonical
-deriva-docker workflow.
+See the `deriva-docker` project skill (`.claude/skills/deriva-docker/SKILL.md`).
 
 ## Development Gotchas
-
-- **`src/deriva_ml_mcp_plugin/_version.py` is auto-generated by hatch-vcs.** It's
-  gitignored (`.gitignore: src/*/_version.py`) and excluded from ruff via
-  `extend-exclude` in `[tool.ruff]`. Don't commit it; don't try to format it.
-  If `ruff format --check` ever flags it, the exclude has been broken.
 
 - **Annotations: prefer unquoted under `from __future__ import annotations`.**
   House style is `from __future__ import annotations` everywhere; under that
@@ -727,55 +449,6 @@ deriva-docker workflow.
   `def register(ctx: PluginContext) -> None:` with the `PluginContext`
   import guarded by `if TYPE_CHECKING:`. Don't "fix" the unquoted form back
   to quoted strings.
-
-- **Sync calls in async tools — wrap with `asyncio.to_thread`.** This is a
-  load-bearing rule (also stated under Tool Implementation Rules), but the
-  history is worth recording so the same mistake isn't repeated.
-
-  Tool functions are `async def` because the MCP host (deriva-mcp-core) is
-  asyncio-based. The deriva-ml and deriva-py libraries are synchronous —
-  `ml.find_datasets()`, `ds.list_dataset_members()`, `ml.lookup_dataset()`,
-  etc. all block. Calling these directly inside an async coroutine blocks the
-  event loop for the duration of the catalog call (often seconds; sometimes
-  minutes for `cache_dataset` or large queries).
-
-  While the loop is blocked, the host cannot service its other coroutines —
-  including the **permission stream** that delivers user approve/deny
-  decisions for tool calls. If that stream's heartbeat or response window
-  expires while the loop is stalled, the host closes the stream and rejects
-  every pending tool call with "Tool permission stream closed before response
-  received" — surfaced to the model as "The user doesn't want to proceed
-  with this tool use." The rejection is silent (no UI prompt), looks
-  identical to user cancellation, and is intermittent (depends on whether
-  the loop block crosses the threshold).
-
-  **Pre-PR-#28 history:** the original implementation (Phases 2–5, v1.0)
-  shipped every tool calling deriva-ml directly inside the async def. The
-  symptom didn't surface during initial development because dev tests used
-  small catalogs where calls returned in milliseconds. It surfaced under
-  realistic catalog load — long-running tools (`cache_dataset`, large
-  `find_datasets`) blocked the loop long enough for hosts to drop pending
-  calls.
-
-  **PR #28 (`fix(complex): wrap sync deriva-ml calls in asyncio.to_thread`)**
-  fixed this in `tools/dataset/complex.py` for the three known-slow tools
-  (`cache_dataset`, `denormalize_dataset`, `split_dataset`). Subsequent
-  passes extended the wrapping to every remaining tool module
-  (`asset.py`, `feature.py`, `maintenance.py`, `workflow.py`,
-  `dataset/mutate.py`, `dataset/read.py`, `execution/read.py`, and
-  `resources/ml.py`). As of the P2 hygiene sweep (2026-05-24), the AST
-  test in `tests/test_async_thread_wrap.py` confirms **all modules are
-  clean** — no unwrapped sync deriva-ml call exists inside any
-  `with deriva_call():` block in any checked module.
-
-  **The lesson — for plugin design.** Async-defined tools that call sync
-  libraries are a footgun. The rule must be applied uniformly the first
-  time, not retrofitted module-by-module. When adding a new tool, the
-  template should already include `asyncio.to_thread`; when reviewing a
-  PR that adds a tool, the absence of `asyncio.to_thread` around any
-  sync deriva-ml/deriva-py call is a blocking review comment.
-  `tests/test_async_thread_wrap.py` enforces the rule structurally so
-  CI catches regressions automatically.
 
 ## Spec & Plan
 
