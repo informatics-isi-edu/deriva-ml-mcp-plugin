@@ -1,36 +1,24 @@
 """Live-catalog integration tests for the provenance tools.
 
-Exercises ``deriva_ml_lookup_provenance`` and
-``deriva_ml_find_feature_producers`` end-to-end against a real Deriva
-server. Unlike the other integration modules, these need a POPULATED
-catalog: provenance only exists once an execution has authored
-datasets and bound feature values. The module-scoped fixture builds one
-with ``create_demo_catalog(populate=True, create_features=True,
-create_datasets=True)`` -- a single demo execution that loads subjects
-and images, binds ``Subject.Health`` / ``Image.Quality`` /
-``Image.BoundingBox`` feature values, and creates datasets over those
-members.
-
-Run with::
-
-    DERIVA_ML_ALLOW_DIRTY=true uv run pytest -m integration tests/test_integration_provenance.py
-
-(The demo population runs a real ``Execution``, which refuses a dirty
-working tree unless the override is set.)
+Calls go through the in-process MCP server (``mcp`` fixture) against the
+session catalog with the full demo hierarchy (``catalog_with_datasets``,
+read-only). That catalog is built by three executions, as in deriva-ml's
+test suite: "Test Population" loads subjects and images, "Feature
+Creation" defines and values ``Subject.Health`` / ``Image.Quality`` /
+``Image.BoundingBox``, and "Dataset Creation" builds the dataset
+hierarchy. So a dataset's provenance spans several executions.
 """
 
 from __future__ import annotations
 
-import json
 import os
-from collections.abc import Iterator
 
 import pytest
-from deriva.core import get_credential
-from deriva_mcp_core.context import set_current_credential
-from deriva_mcp_core.plugin.api import PluginContext, _set_plugin_context
+from deriva_ml.demo_catalog import DatasetDescription
+from deriva_ml.execution.provenance import GapKind
 
-from tests.conftest import _CapturingMCP, _server_reachable
+from tests._helpers import McpTestClient, _server_reachable
+from tests.catalog_manager import CatalogManager, CatalogState
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,175 +28,166 @@ pytestmark = [
     ),
 ]
 
-
-@pytest.fixture(scope="module")
-def populated_catalog(deriva_host: str) -> Iterator[tuple[str, str]]:
-    """Build a populated demo catalog (one demo execution) for this module.
-
-    Args:
-        deriva_host: Hostname injected by the ``deriva_host`` fixture.
-
-    Yields:
-        ``(hostname, catalog_id)`` with ``catalog_id`` stringified.
-
-    Example:
-        >>> def test_x(populated_catalog):  # doctest: +SKIP
-        ...     host, catalog_id = populated_catalog
-    """
-    from deriva_ml.demo_catalog import create_demo_catalog, destroy_demo_catalog
-
-    catalog = create_demo_catalog(
-        deriva_host,
-        domain_schema="demo-schema",
-        project_name="ml-mcp-int-prov",
-        populate=True,
-        create_features=True,
-        create_datasets=True,
-        on_exit_delete=False,
-    )
-    try:
-        yield deriva_host, str(catalog.catalog_id)
-    finally:
-        destroy_demo_catalog(catalog)
+_DEMO_FEATURES = {"Health", "Quality", "BoundingBox"}
 
 
-@pytest.fixture()
-def provenance_tools(populated_catalog: tuple[str, str]) -> Iterator[_CapturingMCP]:
-    """Register the execution tools with the real ``get_ml`` and credential.
+def _training_dataset_rid(description: DatasetDescription) -> str:
+    """Find the demo's Training dataset in the created hierarchy.
+
+    A dataset with direct Subject/Image members is needed: the root
+    "Complete" dataset's members are other datasets, so it has no feature
+    bindings of its own.
 
     Args:
-        populated_catalog: The module's populated demo catalog.
-
-    Yields:
-        The ``_CapturingMCP`` holding the registered tool functions.
-
-    Example:
-        >>> def test_x(provenance_tools):  # doctest: +SKIP
-        ...     provenance_tools.tools["deriva_ml_lookup_provenance"]
-    """
-    hostname, _ = populated_catalog
-    set_current_credential(get_credential(hostname))
-    capturing = _CapturingMCP()
-    plugin_ctx = PluginContext(capturing)
-    _set_plugin_context(plugin_ctx)
-    try:
-        from deriva_ml_mcp_plugin.tools import execution as execution_module
-
-        execution_module.register(plugin_ctx)
-        yield capturing
-    finally:
-        _set_plugin_context(None)  # type: ignore[arg-type]
-
-
-def _a_dataset_rid(hostname: str, catalog_id: str) -> str:
-    """Return the RID of the demo's ``Training`` dataset.
-
-    A dataset with direct Subject/Image members is needed: the demo's
-    ``Complete`` dataset nests the others (its members are datasets),
-    so it has no feature bindings of its own.
-
-    Args:
-        hostname: Deriva host.
-        catalog_id: Catalog id.
+        description: The hierarchy returned by ``ensure_datasets``.
 
     Returns:
         The Training dataset's RID.
 
     Example:
-        >>> _a_dataset_rid("localhost", "42")  # doctest: +SKIP
+        >>> _training_dataset_rid(description)  # doctest: +SKIP
         '1-ABCD'
     """
-    from deriva_ml import DerivaML
-
-    datasets = [
-        ds
-        for ds in DerivaML(hostname, catalog_id).find_datasets()
-        if "Training" in ds.dataset_types
-    ]
-    assert datasets, "populated demo catalog should contain a Training dataset"
-    return datasets[0].dataset_rid
+    stack = [description]
+    while stack:
+        node = stack.pop()
+        if "Training" in node.types:
+            return node.dataset.dataset_rid
+        for members in node.members.values():
+            if isinstance(members, list):
+                stack.extend(members)
+    raise AssertionError("demo hierarchy has no Training dataset")
 
 
 async def test_find_feature_producers_live(
-    populated_catalog: tuple[str, str], provenance_tools: _CapturingMCP
+    catalog_with_datasets: tuple[str, str, DatasetDescription], mcp: McpTestClient
 ) -> None:
-    """The demo execution bound feature values onto the dataset's members,
-    so it shows up as a producer with a real execution RID."""
-    hostname, catalog_id = populated_catalog
-    dataset_rid = _a_dataset_rid(hostname, catalog_id)
+    """The Feature Creation execution bound all three demo features onto
+    the Training dataset's members."""
+    hostname, catalog_id, description = catalog_with_datasets
+    dataset_rid = _training_dataset_rid(description)
 
-    out = json.loads(
-        await provenance_tools.tools["deriva_ml_find_feature_producers"](
-            hostname=hostname, catalog_id=catalog_id, dataset_rid=dataset_rid
-        )
+    out = await mcp.call(
+        "deriva_ml_find_feature_producers",
+        hostname=hostname,
+        catalog_id=catalog_id,
+        dataset_rid=dataset_rid,
     )
     assert "error" not in out, out
     assert out["dataset_rid"] == dataset_rid
     assert out["version"] is None
     assert out["truncated"] is False
-    assert out["count"] == len(out["producers"]) >= 1
-    assert {p["feature_name"] for p in out["producers"]} & {"Health", "Quality", "BoundingBox"}
+    assert out["count"] == len(out["producers"])
+    assert {p["feature_name"] for p in out["producers"]} == _DEMO_FEATURES
+    assert len({p["execution_rid"] for p in out["producers"]}) == 1
     assert all(p["execution_rid"] and p["value_count"] > 0 for p in out["producers"])
 
 
-async def test_lookup_provenance_live(
-    populated_catalog: tuple[str, str], provenance_tools: _CapturingMCP
+async def test_lookup_provenance_dev_version_live(
+    catalog_with_datasets: tuple[str, str, DatasetDescription], mcp: McpTestClient
 ) -> None:
-    """Full closure of a demo dataset: the demo execution that created it
-    is in the closure under a ``root`` arc, the walk completes within the
-    cap, every gap is a typed ``GapKind``, and the structural pass (no
-    ``member_binding``) records no binding arcs.
+    """Closure of the Training dataset at its current, unreleased dev
+    version: the creating execution is the root, and because a dev version
+    has no catalog snapshot the walk reports ``snapshot_chain_break``
+    instead of scanning feature bindings. The structural pass records no
+    binding arcs."""
+    hostname, catalog_id, description = catalog_with_datasets
+    dataset_rid = _training_dataset_rid(description)
+    conn = {"hostname": hostname, "catalog_id": catalog_id, "rid": dataset_rid}
 
-    ``member_binding`` arcs are NOT asserted: the demo's dataset versions
-    carry no catalog snapshot, so the closure reports a
-    ``snapshot_chain_break`` gap and skips the version-pinned binding
-    scan rather than reading the live catalog.
-    """
-    from deriva_ml.execution.provenance import GapKind
-
-    hostname, catalog_id = populated_catalog
-    dataset_rid = _a_dataset_rid(hostname, catalog_id)
-    tool = provenance_tools.tools["deriva_ml_lookup_provenance"]
-
-    full = json.loads(await tool(hostname=hostname, catalog_id=catalog_id, rid=dataset_rid))
+    full = await mcp.call("deriva_ml_lookup_provenance", **conn)
     assert "error" not in full, full
     assert full["root"]["rid"] == dataset_rid
     assert full["root"]["type"] == "Dataset"
     assert full["root"]["version"]
     assert full["traversal_complete"] is True
-    assert full["executions"], "the demo execution should be in the closure"
-    full_kinds = {arc["kind"] for e in full["executions"].values() for arc in e["arcs"]}
-    assert "root" in full_kinds
+    assert full["executions"]
+    kinds = {arc["kind"] for e in full["executions"].values() for arc in e["arcs"]}
+    assert "root" in kinds
     assert {g["kind"] for g in full["gaps"]} <= {k.value for k in GapKind}
+    assert ("snapshot_chain_break", dataset_rid) in {
+        (g["kind"], g["subject_rid"]) for g in full["gaps"]
+    }
 
-    structural = json.loads(
-        await tool(
-            hostname=hostname,
-            catalog_id=catalog_id,
-            rid=dataset_rid,
-            arcs=["consumption", "version_authorship", "member_production"],
-        )
+    structural = await mcp.call(
+        "deriva_ml_lookup_provenance",
+        **conn,
+        arcs=["consumption", "version_authorship", "member_production"],
     )
     assert "error" not in structural, structural
     structural_kinds = {arc["kind"] for e in structural["executions"].values() for arc in e["arcs"]}
     assert "member_binding" not in structural_kinds
 
 
-async def test_lookup_provenance_rejects_bad_version_live(
-    populated_catalog: tuple[str, str], provenance_tools: _CapturingMCP
+async def test_lookup_provenance_rejects_bad_arguments_live(
+    catalog_with_datasets: tuple[str, str, DatasetDescription], mcp: McpTestClient
 ) -> None:
-    """An unrecorded version and a sub-1 cap come back as error envelopes
-    from the library's call-boundary validation."""
-    hostname, catalog_id = populated_catalog
-    dataset_rid = _a_dataset_rid(hostname, catalog_id)
-    tool = provenance_tools.tools["deriva_ml_lookup_provenance"]
+    """An unrecorded version and a sub-1 cap come back as error payloads
+    from deriva-ml's call-boundary validation."""
+    hostname, catalog_id, description = catalog_with_datasets
+    conn = {
+        "hostname": hostname,
+        "catalog_id": catalog_id,
+        "rid": _training_dataset_rid(description),
+    }
 
-    bad_version = json.loads(
-        await tool(hostname=hostname, catalog_id=catalog_id, rid=dataset_rid, version="99.0.0")
-    )
+    bad_version = await mcp.call("deriva_ml_lookup_provenance", **conn, version="99.0.0")
     assert "error" in bad_version
 
-    bad_cap = json.loads(
-        await tool(hostname=hostname, catalog_id=catalog_id, rid=dataset_rid, max_executions=0)
-    )
+    bad_cap = await mcp.call("deriva_ml_lookup_provenance", **conn, max_executions=0)
     assert "error" in bad_cap
+
+
+async def test_lookup_provenance_released_version_live(
+    catalog_with_datasets: tuple[str, str, DatasetDescription],
+    catalog_manager: CatalogManager,
+    mcp: McpTestClient,
+) -> None:
+    """Release the Training dataset, then walk its closure at the released
+    version: the snapshot now resolves, so the Feature Creation execution
+    enters the closure under a ``member_binding`` arc whose evidence names
+    the demo features, and the pinned producer list agrees.
+
+    Writes to the shared catalog (the release), so it marks the catalog
+    dirty; the next ``catalog_with_datasets`` user rebuilds it.
+    """
+    hostname, catalog_id, description = catalog_with_datasets
+    dataset_rid = _training_dataset_rid(description)
+    conn = {"hostname": hostname, "catalog_id": catalog_id}
+    try:
+        released = await mcp.call(
+            "deriva_ml_release_dataset",
+            **conn,
+            dataset_rid=dataset_rid,
+            description="integration-test release",
+        )
+        assert released.get("status") == "released", released
+        version = released["new_version"]
+
+        producers = await mcp.call(
+            "deriva_ml_find_feature_producers", **conn, dataset_rid=dataset_rid, version=version
+        )
+        assert "error" not in producers, producers
+        assert producers["version"] == version
+        assert {p["feature_name"] for p in producers["producers"]} == _DEMO_FEATURES
+        (feature_execution,) = {p["execution_rid"] for p in producers["producers"]}
+
+        closure = await mcp.call(
+            "deriva_ml_lookup_provenance", **conn, rid=dataset_rid, version=version
+        )
+        assert "error" not in closure, closure
+        assert closure["root"]["version"] == version
+        assert closure["traversal_complete"] is True
+        assert ("snapshot_chain_break", dataset_rid) not in {
+            (g["kind"], g["subject_rid"]) for g in closure["gaps"]
+        }
+        binding_arcs = [
+            arc
+            for arc in closure["executions"][feature_execution]["arcs"]
+            if arc["kind"] == "member_binding"
+        ]
+        assert binding_arcs, closure["executions"][feature_execution]
+        evidence = {ev["feature_name"] for arc in binding_arcs for ev in arc["evidence"]}
+        assert evidence == _DEMO_FEATURES
+    finally:
+        catalog_manager.state = CatalogState.POPULATED
