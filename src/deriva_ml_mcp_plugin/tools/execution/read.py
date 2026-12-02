@@ -44,6 +44,7 @@ from deriva_ml.execution.provenance import ArcKind
 import deriva_ml_mcp_plugin.tools.execution as _pkg  # noqa: E402  (intentional cycle)
 from deriva_ml_mcp_plugin._helpers import (
     _MAX_LIMIT,
+    PageLimit,
     _cite_dataset_version_url,
     _cite_url,
     _error_envelope,
@@ -713,7 +714,7 @@ def register(ctx: PluginContext) -> None:
         workflow_rid: str | None = None,
         workflow_type: str | None = None,
         status: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         sort: bool = False,
@@ -957,7 +958,7 @@ def register(ctx: PluginContext) -> None:
         catalog_id: str,
         workflow_rid: str,
         status: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         sort: bool = False,
@@ -1054,7 +1055,7 @@ def register(ctx: PluginContext) -> None:
         dataset_role: Literal["input", "output", "any"] = "any",
         dataset_version: str | None = None,
         status: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
         sort: bool = False,
@@ -1300,7 +1301,7 @@ def register(ctx: PluginContext) -> None:
         catalog_id: str,
         workflow_rid: str | None = None,
         status: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
     ) -> str:

@@ -390,7 +390,9 @@ def register(ctx: PluginContext) -> None:
         """
         return _render_primer()
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/datasets")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/datasets", mime_type="application/json"
+    )
     async def ml_datasets(hostname: str, catalog_id: str) -> str:
         """Snapshot of all datasets in the catalog (up to 1000 rows).
 
@@ -421,7 +423,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}",
+        mime_type="application/json",
+    )
     async def ml_dataset_detail(hostname: str, catalog_id: str, dataset_rid: str) -> str:
         """Detail payload for one dataset: summary + chaise URL + version_history.
 
@@ -443,7 +448,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/spec")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/spec",
+        mime_type="application/json",
+    )
     async def ml_dataset_spec(hostname: str, catalog_id: str, dataset_rid: str) -> str:
         """``DatasetSpecConfig(...)`` snippet for one dataset (current version).
 
@@ -471,7 +479,8 @@ def register(ctx: PluginContext) -> None:
             )
 
     @ctx.resource(
-        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/bag-preview"
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/bag-preview",
+        mime_type="application/json",
     )
     async def ml_dataset_bag_preview(hostname: str, catalog_id: str, dataset_rid: str) -> str:
         """Bag-content preview for one dataset (current version, no exclusions).
@@ -530,7 +539,8 @@ def register(ctx: PluginContext) -> None:
             )
 
     @ctx.resource(
-        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/members"
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/members",
+        mime_type="application/json",
     )
     async def ml_dataset_members(hostname: str, catalog_id: str, dataset_rid: str) -> str:
         """Members of a dataset grouped by table, with a flattened sample list.
@@ -556,7 +566,9 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflows")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflows", mime_type="application/json"
+    )
     async def ml_workflows(hostname: str, catalog_id: str) -> str:
         """Snapshot of all workflows in the catalog (up to 1000 rows).
 
@@ -579,7 +591,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}",
+        mime_type="application/json",
+    )
     async def ml_workflow_detail(hostname: str, catalog_id: str, workflow_rid: str) -> str:
         """Detail payload for one workflow: name, type, url, checksum, version, etc."""
         try:
@@ -596,7 +611,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/executions")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/executions",
+        mime_type="application/json",
+    )
     async def ml_executions(hostname: str, catalog_id: str) -> str:
         """Snapshot of all executions in the catalog (up to 1000 rows).
 
@@ -626,7 +644,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/execution/{execution_rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/execution/{execution_rid}",
+        mime_type="application/json",
+    )
     async def ml_execution_detail(hostname: str, catalog_id: str, execution_rid: str) -> str:
         """Detail payload for one execution.
 
@@ -659,7 +680,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage/{rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage/{rid}",
+        mime_type="application/json",
+    )
     async def ml_lineage(hostname: str, catalog_id: str, rid: str) -> str:
         """Provenance chain for any artifact (Dataset, Asset, Feature
         value, or Execution).
@@ -691,7 +715,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}",
+        mime_type="application/json",
+    )
     async def ml_provenance(hostname: str, catalog_id: str, rid: str) -> str:
         """Full provenance closure behind any artifact (Dataset, Asset,
         Feature value, or Execution).
@@ -722,7 +749,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}",
+        mime_type="application/json",
+    )
     async def ml_lineage_forward(hostname: str, catalog_id: str, rid: str) -> str:
         """Forward lineage: the executions that CONSUMED the given
         Dataset or asset as an input.
@@ -748,7 +778,8 @@ def register(ctx: PluginContext) -> None:
             )
 
     @ctx.resource(
-        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status"
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status",
+        mime_type="application/json",
     )
     async def ml_workflow_multirun_status(hostname: str, catalog_id: str, workflow_rid: str) -> str:
         """Status counts across all executions of one workflow.
@@ -773,7 +804,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/features/{table_name}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/features/{table_name}",
+        mime_type="application/json",
+    )
     async def ml_features_for_table(hostname: str, catalog_id: str, table_name: str) -> str:
         """Features defined on the given target table (up to 1000 rows).
 
@@ -800,7 +834,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/asset/{asset_rid}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/asset/{asset_rid}",
+        mime_type="application/json",
+    )
     async def ml_asset_detail(hostname: str, catalog_id: str, asset_rid: str) -> str:
         """Detail payload for one asset: summary + bundled executions.
 
@@ -828,7 +865,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}",
+        mime_type="application/json",
+    )
     async def ml_assets_in_schema(hostname: str, catalog_id: str, schema: str) -> str:
         """Asset tables in one schema.
 
@@ -866,7 +906,8 @@ def register(ctx: PluginContext) -> None:
             )
 
     @ctx.resource(
-        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}/{asset_table}"
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}/{asset_table}",
+        mime_type="application/json",
     )
     async def ml_asset_table_contents(
         hostname: str, catalog_id: str, schema: str, asset_table: str
@@ -899,7 +940,10 @@ def register(ctx: PluginContext) -> None:
                 audit=False,
             )
 
-    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}")
+    @ctx.resource(
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}",
+        mime_type="application/json",
+    )
     async def ml_vocabularies_in_schema(hostname: str, catalog_id: str, schema: str) -> str:
         """Vocabulary tables in one schema.
 
@@ -936,7 +980,8 @@ def register(ctx: PluginContext) -> None:
             )
 
     @ctx.resource(
-        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}/{vocab_name}"
+        "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}/{vocab_name}",
+        mime_type="application/json",
     )
     async def ml_vocabulary_terms(
         hostname: str, catalog_id: str, schema: str, vocab_name: str

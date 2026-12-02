@@ -17,6 +17,7 @@ Public API:
     _table_qname: Render a deriva-py Table as ``"schema.name"``.
     _table_to_dict: Render a deriva-py Table as ``{"name", "schema"}``.
     _MAX_LIMIT: Pagination cap (1000 rows per page).
+    PageLimit: ``int`` page-size type (``>= 1``) for paginated tool params.
 
 The leading underscore on each helper is preserved -- they're internal
 to deriva-ml-mcp-plugin, not part of the package's public API.
@@ -40,11 +41,19 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 from deriva_mcp_core.telemetry import audit_event
+from pydantic import Field
 
 _MAX_LIMIT = 1000
+
+# Page-size parameter type for paginated tools. ``ge=1`` lands in the
+# advertised JSON schema, so the server rejects ``limit <= 0`` before the
+# tool runs (a zero page would report ``truncated`` with no cursor to
+# continue from). Values above ``_MAX_LIMIT`` are still accepted and
+# clamped by the tool, per the documented pagination contract.
+PageLimit = Annotated[int, Field(ge=1)]
 
 logger = logging.getLogger(__name__)
 

@@ -177,3 +177,45 @@ async def test_config_helpers_live(
         )
     )
     assert bad["all_valid"] is False
+
+
+async def test_concurrent_calls_match_sequential(
+    catalog_with_datasets: tuple[str, str, DatasetDescription], mcp: McpTestClient
+) -> None:
+    """Many tool calls and resource reads in flight at once on one session
+    return the same payloads as the same calls made one at a time.
+
+    MCP clients pipeline requests over a single session, and every plugin
+    tool runs its blocking deriva-ml work in a worker thread
+    (``asyncio.to_thread``). This checks, live, that concurrent calls
+    neither interfere through shared state nor deadlock the event loop --
+    ``test_async_thread_wrap.py`` only checks the wrapping structurally.
+    """
+    import asyncio
+
+    hostname, catalog_id, description = catalog_with_datasets
+    conn = {"hostname": hostname, "catalog_id": catalog_id}
+    training = _training_dataset_rid(description)
+    base = f"deriva://catalog/{hostname}/{catalog_id}/deriva-ml"
+
+    def calls() -> list:
+        return [
+            mcp.call("deriva_ml_list_datasets", **conn),
+            mcp.call("deriva_ml_get_dataset", **conn, dataset_rid=training),
+            mcp.call("deriva_ml_list_workflows", **conn),
+            mcp.call("deriva_ml_list_executions", **conn),
+            mcp.call("deriva_ml_list_features", **conn, table="Image"),
+            mcp.call(
+                "deriva_ml_list_feature_values", **conn, table="Image", feature_name="Quality"
+            ),
+            mcp.call("deriva_ml_list_dataset_members", **conn, dataset_rid=training),
+            mcp.call("deriva_ml_lookup_provenance", **conn, rid=training),
+            mcp.read(f"{base}/datasets"),
+            mcp.read(f"{base}/dataset/{training}"),
+            mcp.read(f"{base}/vocabularies/deriva-ml"),
+        ]
+
+    sequential = [await c for c in calls()]
+    concurrent = await asyncio.wait_for(asyncio.gather(*calls(), *calls()), timeout=120)
+    assert all(not (isinstance(o, dict) and o.get("error")) for o in sequential), sequential
+    assert concurrent == sequential + sequential

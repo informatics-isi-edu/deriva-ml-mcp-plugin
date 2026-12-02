@@ -23,10 +23,12 @@ Public API:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 from unittest.mock import patch
 
@@ -286,3 +288,53 @@ class McpTestClient:
         result = await self.call_raw(tool, **arguments)
         assert not result.isError, f"{tool} protocol error: {result.content}"
         return result.content[0].text
+
+
+@asynccontextmanager
+async def connected_client(server: Any, plugin_ctx: Any) -> AsyncIterator[McpTestClient]:
+    """Open an in-memory MCP client session to a deriva-mcp-core server.
+
+    Re-installs the server's PluginContext first: unit-test fixtures reset
+    the module-global context, and core uses it to dispatch catalog-connect
+    hooks.
+
+    The session is opened and closed inside one background task: the MCP
+    SDK's in-memory transport uses an anyio task group, which must be
+    exited by the task that entered it, while pytest-asyncio runs fixture
+    setup and teardown in different tasks. Calls from the test task reach
+    the session over its memory streams, which are task-agnostic.
+
+    Args:
+        server: A ``FastMCP`` server from ``create_server``.
+        plugin_ctx: The ``PluginContext`` that server registered.
+
+    Yields:
+        An ``McpTestClient`` bound to the session.
+
+    Example:
+        >>> async with connected_client(server, plugin_ctx) as mcp:  # doctest: +SKIP
+        ...     await mcp.call("deriva_ml_primer")
+    """
+    from deriva_mcp_core.plugin.api import _set_plugin_context
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    _set_plugin_context(plugin_ctx)
+    ready: asyncio.Future = asyncio.get_running_loop().create_future()
+    done = asyncio.Event()
+
+    async def _hold_session() -> None:
+        try:
+            async with create_connected_server_and_client_session(server._mcp_server) as session:
+                ready.set_result(session)
+                await done.wait()
+        except BaseException as exc:
+            if not ready.done():
+                ready.set_exception(exc)
+            raise
+
+    holder = asyncio.create_task(_hold_session())
+    try:
+        yield McpTestClient(await ready)
+    finally:
+        done.set()
+        await holder

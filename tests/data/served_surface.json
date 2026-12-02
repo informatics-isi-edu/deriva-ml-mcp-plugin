@@ -1,0 +1,3287 @@
+{
+  "prompts": {
+    "deriva_ml_concepts": {
+      "arguments": [],
+      "description": "Conceptual frame for any LLM client cold-starting on deriva-ml-mcp-plugin: what DerivaML is, the five core abstractions (Dataset, Workflow, Execution, Feature, Asset), the provenance principle, and the vocabulary-extension pattern. Read this BEFORE deriva_ml_getting_started if you do not already have a DerivaML mental model. Mirrors the deriva-ml-context skill in the deriva-ml-skills Claude Code plugin for non-Claude-Code clients (Cursor, SDK-based agents, etc.)."
+    },
+    "deriva_ml_getting_started": {
+      "arguments": [],
+      "description": "Cold-start orientation for deriva-ml-mcp-plugin: the (hostname, catalog_id) rule, the five ML domains, discovery via resources/RAG, the workflow->execution->outputs chain. Assumes the conceptual frame from deriva_ml_concepts."
+    },
+    "deriva_ml_primer": {
+      "arguments": [],
+      "description": "DerivaML startup primer: agent guidelines (concepts + operating contract) plus a manifest of on-demand guides. Invoke first when working with DerivaML; the equivalent deriva_ml_primer tool is auto-callable by agents that do not surface prompts as commands."
+    }
+  },
+  "resource_templates": {
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/asset/{asset_rid}": {
+      "description": "Detail payload for one asset: summary + bundled executions.\n\nSame shape as ``deriva_ml_lookup_asset`` -- the resource and\ntool share an internal helper so the two can never drift.\n\nNote on the ``executions`` list: each entry has\n``{rid, asset_role}``, but ``asset_role`` is best-effort and\ncommonly ``None`` (deriva-ml's ``ExecutionRecord`` doesn't\ncarry the per-asset role attribute by default). A ``None``\nrole is not an error -- it means the relationship exists but\nthe role wasn't surfaced through the upstream API.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}": {
+      "description": "Asset tables in one schema.\n\nReturns ``{schema, count, asset_tables: [{name, rid}, ...]}``.\nSchema is honored literally (no fallback search). An existing\nschema with no asset tables returns an empty list. A\nnon-existent schema returns an error envelope.\n\nFor row-level access, use\n``deriva-ml/assets/{schema}/{asset_table}`` (snapshot, capped at\n1000 rows) or ``deriva_ml_list_assets`` (paginated tool).\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/assets/{schema}/{asset_table}": {
+      "description": "Contents of one asset table (snapshot capped at 1000 rows).\n\nReturns ``{schema, asset_table, count, truncated,\nnext_after_rid, assets: [AssetSummary, ...]}``. Per-row shape\nis identical to ``deriva_ml_list_assets``. When ``truncated``\nis True the asset table exceeds the cap; switch to the\npaginated tool.\n\nReturns an error envelope when the schema or table doesn't\nexist, or when the named table exists but is not an asset\ntable.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}": {
+      "description": "Detail payload for one dataset: summary + chaise URL + version_history.\n\nAbsorbs the old ``deriva://dataset/{rid}/versions`` resource: full\nversion history is included as the ``version_history`` key. The\nhistory is bounded per dataset so no pagination is needed.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/bag-preview": {
+      "description": "Bag-content preview for one dataset (current version, no exclusions).\n\nShares the ``_bag_info_impl`` helper with ``deriva_ml_bag_info``\nfor the catalog-derived row counts, asset byte totals, and per-\ntable breakdown -- the load-bearing \"what's in this bag, what\nwill it cost to download\" data. The resource form omits the\n``version`` and ``exclude_tables`` parameters (always current\nversion, no exclusions) and includes a ``warning`` recommending\nan explicit version pin for reproducibility. Use the tool\n(``deriva_ml_bag_info``) when you need to pin a version or skip\nlarge blob tables.\n\nv0.5.0: the ``cache_status`` and ``cache_path`` fields are\nstripped from the resource response. Those fields describe the\nMCP SERVER's local cache, not the caller's -- a resource read\ncannot legitimately surface server-side cache state to a client\nthat expects to see its own. Callers who want their local cache\nstate should check it locally via ``ml.cache_status(...)``.\n\nUse to decide whether to download a bag locally (via\n``ml.cache_dataset(spec)`` in user-local Python -- the MCP\nwire tool ``deriva_ml_cache_dataset`` was retired in v0.5.0\nper the stateless rule; bag materialization belongs in the\ncaller's environment). The per-table row counts and asset\nbyte totals are enough to decide cost without materializing\nthe bag anywhere.\n\nCloses a documented-but-missing URI flagged in the 2026-05-13\ne2e findings (referenced by the debug-bag-contents skill).\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/members": {
+      "description": "Members of a dataset grouped by table, with a flattened sample list.\n\nReturns per-table counts, the full table list, and a flattened\n``members`` list of ``{table, rid}`` capped at 1000 rows. When\n``truncated`` is True (the catalog has more than 1000 members),\nuse the ``deriva_ml_list_dataset_members`` tool with pagination.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}/spec": {
+      "description": "``DatasetSpecConfig(...)`` snippet for one dataset (current version).\n\nSame payload as ``deriva_ml_get_dataset_spec`` -- the resource\nand tool share an internal helper so the two cannot drift.\nResource form omits the ``version`` parameter; the snippet\nalways uses the dataset's current version (with a ``warning``\nrecommending an explicit pin for reproducibility). Callers\nneeding to pin a specific version use the tool.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/datasets": {
+      "description": "Snapshot of all datasets in the catalog (up to 1000 rows).\n\nReturns ``{\"datasets\": [...], \"count\", \"truncated\",\n\"next_after_rid\"}``. When ``truncated`` is True, switch to the\n``deriva_ml_list_datasets`` tool for full cursor pagination.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/execution/{execution_rid}": {
+      "description": "Detail payload for one execution.\n\nAbsorbs the old ``execution/{rid}/inputs``, ``/outputs``,\n``/metadata`` and ``experiment/{rid}`` URIs into a single\nbundle: the execution summary plus ``inputs`` and ``outputs``.\n\nOutputs are split into ``outputs.assets`` (real\n``Execution_Asset`` files like model weights and prediction\nCSVs) and ``outputs.metadata`` (``Execution_Metadata`` files\nlike ``configuration.json``, ``hydra-*.yaml``, ``uv.lock``, and\nthe environment snapshot). Both lists are always present even\nwhen empty. An ``experiment`` key is added when the execution\nis a Hydra-driven experiment (carries name + config_choices +\nmodel_config; the full hydra_config dict is NOT surfaced -- it\ncan be 10-100 KB, and callers wanting it should fetch the\nmetadata asset directly).\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/executions": {
+      "description": "Snapshot of all executions in the catalog (up to 1000 rows).\n\nWhen ``truncated`` is True, use the ``deriva_ml_list_executions`` tool for\ncursor-paginated access (it also supports filtering by workflow\nand status).\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/features/{table_name}": {
+      "description": "Features defined on the given target table (up to 1000 rows).\n\nWhen ``truncated`` is True, use the ``deriva_ml_list_features`` tool with\npagination.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}": {
+      "description": "Forward lineage: the executions that CONSUMED the given\nDataset or asset as an input.\n\nSame shape as the ``deriva_ml_find_executions_consuming`` tool\n-- the resource and tool share an internal helper so the two\ncannot drift. The forward complement of the ``lineage/{rid}``\nresource (which walks backward to producers). An empty\n``consumers`` list means no RECORDED consumption.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage/{rid}": {
+      "description": "Provenance chain for any artifact (Dataset, Asset, Feature\nvalue, or Execution).\n\nSame shape as the ``deriva_ml_get_lineage`` tool -- the resource\nand tool share an internal helper so the two cannot drift.\nWalks data-flow parents only; orchestration links\n(``Execution_Execution``) are NOT followed (that's a separate\nquestion, served by ``deriva_ml_list_execution_parents`` /\n``deriva_ml_list_execution_children``). See deriva-ml ADR-0001.\n\nResource form has no ``depth`` / ``max_executions`` overrides;\ncallers needing those should use the tool. The resource always\nwalks unbounded with the default ``max_executions=500`` cap.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}": {
+      "description": "Full provenance closure behind any artifact (Dataset, Asset,\nFeature value, or Execution).\n\nSame shape as the ``deriva_ml_lookup_provenance`` tool -- the\nresource and tool share an internal helper so the two cannot\ndrift. Where ``lineage/{rid}`` is one producing chain as a\ntree, this is the transitive closure: every contributing\nexecution with the arcs that explain it, plus typed ``gaps``.\n\nResource form has no ``version`` / ``max_executions`` / ``arcs``\noverrides; callers needing those (a historical dataset version,\nor the cheaper structural pass without binding scans) should\nuse the tool. The resource walks every arc of the latest\nversion with the default ``max_executions=500`` cap.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}": {
+      "description": "Vocabulary tables in one schema.\n\nReturns ``{schema, count, vocabularies: [{name, rid,\nterm_count}, ...]}``. ``term_count`` is best-effort: a\nper-vocab fetch failure surfaces as ``null`` rather than\naborting the snapshot. An existing schema with no vocabularies\nreturns an empty list. A non-existent schema returns an error\nenvelope.\n\nFor full term contents, use\n``deriva-ml/vocabularies/{schema}/{vocab_name}``.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/vocabularies/{schema}/{vocab_name}": {
+      "description": "All terms in one vocabulary table.\n\nReturns ``{schema, vocabulary, count, terms: [{name, rid,\ndescription, synonyms, id, uri}, ...]}``. Surfaces all six\nfields from deriva-ml's ``VocabularyTerm`` (including CURIE\nand URI). Bounded by ``_MAX_LIMIT``; vocabularies almost\nalways fit under the cap.\n\nReturns an error envelope when the schema or vocabulary\ndoesn't exist, or when the named table exists but is not a\nvocabulary.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}": {
+      "description": "Detail payload for one workflow: name, type, url, checksum, version, etc.",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status": {
+      "description": "Status counts across all executions of one workflow.\n\nSame shape as the ``deriva_ml_multirun_status`` tool -- the\nresource and tool share an internal helper so the two cannot\ndrift. The \"is the sweep done?\" snapshot for multirun\nexperiments; null catalog statuses are counted under\n``\"Created\"``.\n",
+      "mimeType": "application/json"
+    },
+    "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflows": {
+      "description": "Snapshot of all workflows in the catalog (up to 1000 rows).\n\nWhen ``truncated`` is True, use the ``deriva_ml_list_workflows`` tool for\ncursor-paginated access.\n",
+      "mimeType": "application/json"
+    }
+  },
+  "resources": {
+    "deriva://deriva-ml/concepts": {
+      "description": "Conceptual frame for the DerivaML domain.\n\nSame content as the ``deriva_ml_concepts`` MCP prompt -- the\nfive core abstractions (Dataset, Workflow, Execution, Feature,\nAsset), the provenance principle, and the vocabulary-extension\npattern. Read this BEFORE ``deriva://deriva-ml/getting-started``\nif you do not already have a DerivaML mental model.\n",
+      "mimeType": "text/plain"
+    },
+    "deriva://deriva-ml/getting-started": {
+      "description": "Cold-start orientation guide for the deriva-ml-mcp-plugin plugin.\n\nSame content as the ``deriva_ml_getting_started`` MCP prompt --\nexposed here as a resource so clients that walk resources (and\nskip prompts) still see the (hostname, catalog_id) rule, the\npagination contract, the resource-vs-tool decision, and the\ndiscovery-via-resources orientation. Read this before using any\n``deriva_ml_*`` tool or ``deriva://catalog/.../deriva-ml/...`` resource.\n",
+      "mimeType": "text/plain"
+    },
+    "deriva://deriva-ml/primer": {
+      "description": "DerivaML startup primer: agent guidelines plus the on-demand guide manifest.\n\nSame content as the ``deriva_ml_primer`` MCP prompt and tool --\nexposed here as a resource so clients that consume the primer as\nresource content (e.g. the deriva-mcp-ui chatbot's first-turn\nassembly) get the identical text: a compact operating contract\nplus a manifest of the on-demand guides (``deriva_ml_concepts``,\n``deriva_ml_getting_started`` and core's tier-1 guides), each\nfetched with ``deriva_ml_get_guide``.\n",
+      "mimeType": "text/plain"
+    }
+  },
+  "tools": {
+    "deriva_ml_add_dataset_element_type": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Register a domain table as a valid dataset member type.\n\nCreates the association table linking the dataset table to\n``table_name``. The caller must have catalog admin privileges.\n\nReturns:\n    JSON string ``{\"status\": \"created\", \"table_name\",\n    \"association_table\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.add_dataset_element_type`` (e.g.\n        unknown table, table is system/ML and not eligible).\n\nExample:\n    ``{\"status\": \"created\", \"table_name\": \"Image\",\n    \"association_table\": \"Dataset_Image\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "table_name": {
+            "description": "Name of the domain table to register.",
+            "title": "Table Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table_name"
+        ],
+        "title": "deriva_ml_add_dataset_element_typeArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_add_dataset_members": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Add records (or whole datasets) as members of a dataset.\n\nProvide EITHER ``member_rids`` (a mixed-table list -- each RID is\nresolved to its table) OR ``members_by_table`` (a table-keyed dict\n-- faster, no resolution needed). Exactly one of the two must be\nnon-empty.\n\nPer ADR-0003 (deriva-ml 1.34+), adding members flips the\ndataset to a *dev* version (``<last_release>.post1.devN``),\nnot a released version. To mint a stable, citable released\nlabel, call ``deriva_ml_release_dataset`` after the mutation. The\nreturned ``new_version`` will be a dev label.\n\nMember tables must already be registered as dataset element\ntypes (see ``deriva_ml_add_dataset_element_type``).\n\nReturns:\n    JSON string ``{\"status\": \"added\", \"added_count\",\n    \"dataset_rid\", \"new_version\"}``. ``new_version`` is a\n    dev label; call ``deriva_ml_release_dataset`` to promote to a\n    released label. Supplying neither or both of\n    ``member_rids`` / ``members_by_table`` returns\n    ``{\"error\": ...}`` directly (no exception raised).\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.add_dataset_members``\n        (e.g. table not a registered element type, would create a\n        cycle, duplicate members).\n\nExample:\n    ``{\"status\": \"added\", \"added_count\": 3, \"dataset_rid\":\n    \"1-AAAA\", \"new_version\": \"0.4.0.post1.dev1\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to add members to.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "description": "Free-text description recorded with the dev row's ``Description`` column. **Replaces** any prior dev-period description rather than appending.",
+            "title": "Description",
+            "type": "string"
+          },
+          "execution_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional execution to attribute the change to.",
+            "title": "Execution Rid"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "member_rids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Mixed-table list of RIDs to add.",
+            "title": "Member Rids"
+          },
+          "members_by_table": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Map of table name to list of RIDs.",
+            "title": "Members By Table"
+          },
+          "validate": {
+            "default": true,
+            "description": "If True (default), validates that the member RIDs exist in the catalog before inserting. Pass False to skip validation for bulk inserts where RID existence is already confirmed, trading safety for throughput.",
+            "title": "Validate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_add_dataset_membersArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_bag_info": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Describe a dataset bag's size and cache status without downloading.\n\nReturns:\n    JSON string ``{\"dataset_rid\", \"version\", \"tables\": {<name>:\n    {\"row_count\", \"is_asset\", \"asset_bytes\"}}, \"total_rows\",\n    \"total_asset_bytes\", \"total_asset_size\", \"cache_status\",\n    \"cache_path\", \"warning\"?}``. Fields are shaped by\n    ``deriva_ml.DerivaML.bag_info``; non-JSON-serializable\n    values (e.g. ``Path``) are stringified. CAVEAT:\n    ``cache_status`` / ``cache_path`` describe the MCP\n    **server's** local bag cache, NOT the caller's machine --\n    do not present them to the user as their own cache state;\n    a bag the server has cached still needs a local\n    ``ml.cache_dataset(...)`` on the user's machine before\n    local code can read it.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.bag_info``.\n\nExample:\n    ``{\"tables\": {\"Image\": {\"row_count\": 100, \"is_asset\": true,\n    \"asset_bytes\": 12345}}, \"total_rows\": 100, \"total_asset_bytes\":\n    12345, \"total_asset_size\": \"12 KB\", \"cache_status\": \"not_cached\",\n    \"cache_path\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to inspect.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "exclude_tables": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tables to omit from the bag (e.g. large blob tables).",
+            "title": "Exclude Tables"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "version": {
+            "description": "The exact version (e.g. ``\"1.0.0\"``). Required \u2014 use ``deriva_ml_get_dataset`` to find the ``current_version`` if needed.",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid",
+          "version"
+        ],
+        "title": "deriva_ml_bag_infoArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_bootstrap_config": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Suggest config entries by reading the catalog.\n\nWalks the catalog and produces structured per-kind suggestions\nfor a fresh project's ``src/configs/``. Pure read; does NOT\nwrite files. Each suggestion includes a ready-to-paste\n``spec_string`` (a ``DatasetSpecConfig(...)`` / etc. line) and\na ``rationale`` the calling skill shows the user when\noffering the entry.\n\nThree use cases:\n\n- **Fresh project.** Empty ``configs/`` -- get a base set of\n  suggestions to seed every group.\n- **Catalog clone.** Repoint configs at a new catalog id;\n  bootstrap regenerates the spec_strings against the new RIDs.\n- **Incremental update.** ``kinds=[\"datasets\"]`` to refresh\n  just the datasets group after a release without touching\n  assets / workflow.\n\nReturns:\n    JSON string of a ``BootstrapReport``:\n    ``{\"catalog\": {...}, \"suggestions\": [...], \"skipped\":\n    [...]}``. Each suggestion carries ``{kind, config_name,\n    rid, version?, spec_string, description?, rationale}``.\n    Each skipped entry carries ``{kind, rid, reason}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from the catalog scan (e.g. connection or permission\n        failure).\n\nExample:\n    ``{\"catalog\": {\"hostname\": \"data.example.org\",\n    \"catalog_id\": \"1\"}, \"suggestions\": [{\"kind\": \"datasets\",\n    \"config_name\": \"cifar_10_training\", \"rid\": \"2-B4C8\",\n    \"version\": \"0.4.0\", \"spec_string\":\n    \"DatasetSpecConfig(rid=\\\"2-B4C8\\\", version=\\\"0.4.0\\\")\",\n    \"description\": \"CIFAR-10 training images\", \"rationale\":\n    \"Dataset type Training; latest released version 0.4.0.\"}],\n    \"skipped\": []}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_type_filter": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When suggesting datasets, restrict to these ``Dataset_Type`` terms. Default (None) uses ``[\"Training\", \"Testing\", \"Validation\", \"Complete\", \"Labeled\"]``. Pass ``[]`` (empty list) to include every dataset_type.",
+            "title": "Dataset Type Filter"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Which config groups to suggest entries for. Default (None) means all four: ``deriva_ml``, ``datasets``, ``assets``, ``workflow``. Skipping ``experiments`` / ``multiruns`` / ``model_config`` is intentional -- those are project code, not catalog state.",
+            "title": "Kinds"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_bootstrap_configArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_check_authentication": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Check whether the MCP server is authenticated to a catalog, and as whom.\n\nA PRE-FLIGHT to run before catalog operations when you're not\nsure the server's credential is valid for the target catalog\n(e.g. a fresh session, a host you haven't touched, or after a\nrun of 401-looking failures). One network call to the catalog's\n``GET /authn/session`` via ``DerivaML.whoami``.\n\nConfirms *authentication* (the server knows who the credential\nis), NOT *authorization*: a True result is a safe bet that\nreads will work and proves the credential is present, unexpired,\nand accepted by the auth layer -- but a privileged write can\nstill be refused by a table's ACLs even when authenticated.\n\n``authenticated: false`` means specifically \"reached the server,\nthere is no valid session\" (the endpoint returned 401/404). A\nconnection failure or a non-auth HTTP error (5xx, DNS, TLS) is\na different thing -- it comes back as ``{\"error\": ...}``, not as\n``authenticated: false`` -- so the two failure modes are\ndistinguishable.\n\nReturns:\n    JSON string ``{\"authenticated\": bool, \"identity\": {...} |\n    null, \"hostname\", \"catalog_id\"}``. ``identity`` is the\n    logged-in client dict (``id``, ``display_name``, ``email``,\n    ``full_name``, ``identities``) when authenticated, else\n    ``null``.\n\nRaises:\n    RuntimeError / HTTPError: Wrapped as ``{\"error\": ...,\n        \"error_type\": ...}`` for connection failures or non-auth\n        HTTP errors -- distinct from the ``authenticated: false``\n        \"no session\" answer.\n\nExample:\n    ``{\"authenticated\": true, \"identity\": {\"display_name\":\n    \"Test User\", \"email\": \"user@example.org\", ...},\n    \"hostname\": \"data.example.org\", \"catalog_id\": \"1\"}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog id (e.g. ``\"1\"``).",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Catalog host (e.g. ``\"data.example.org\"``).",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_check_authenticationArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_create_asset_table": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a new asset table with the canonical DerivaML asset shape.\n\nOne call builds everything an asset table needs, so the shape can\nnever drift from the canonical form (the result always satisfies\n``model.is_asset``): the five standard hatrac columns (``URL``,\n``Filename``, ``Length``, ``MD5``, ``Description``), the\n``<name>_Asset_Type`` tag association, the ``<name>_Execution``\nassociation carrying the ``Asset_Role`` FK that the execution\nupload machinery writes, and the standard Chaise display\nannotations. Use THIS (not the generic ``create_table``) for any\nfile-backed table -- the manual hatrac recipe is verbose and easy\nto get subtly wrong.\n\nTable creation is catalog-state work and belongs on this surface;\nuploading FILES into the new table remains local-Python territory\n(see the module scope note / ``rag_search(\"asset upload download\",\ndoc_type=\"ml-docs\")``).\n\nReturns:\n    JSON string ``{\"status\": \"created\", \"schema\", \"asset_table\",\n    \"columns\": [<all column names>]}``. Supplying an unknown\n    column ``type`` returns ``{\"error\": ...}`` naming the valid\n    type names, without touching the catalog.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.create_asset_table`` (e.g. table\n        already exists, unknown schema).\n\nExample:\n    ``{\"status\": \"created\", \"schema\": \"eye-ai\", \"asset_table\":\n    \"Scan_File\", \"columns\": [\"RID\", \"URL\", \"Filename\", \"Length\",\n    \"MD5\", \"Description\", \"Scanner_Model\"]}``.",
+      "inputSchema": {
+        "properties": {
+          "additional_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional domain-specific columns appended to the standard hatrac shape. Each entry is a dict: ``{\"name\": str (required), \"type\": str (required -- a BuiltinTypes name like \"text\", \"int4\", \"float8\", \"boolean\", \"date\", \"timestamptz\", \"markdown\"), \"nullok\": bool (default true), \"comment\": str}``.",
+            "title": "Additional Columns"
+          },
+          "asset_name": {
+            "description": "Name for the new asset table. Must be a valid SQL identifier (e.g. ``\"Scan_File\"``).",
+            "title": "Asset Name",
+            "type": "string"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Description of the asset table's purpose.",
+            "title": "Comment"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Schema to create the table in. ``None`` (default) means the catalog's domain schema.",
+            "title": "Schema"
+          },
+          "update_navbar": {
+            "default": true,
+            "description": "If true (default), refresh the navigation bar to include the new table. Set false during batch creation, then apply catalog annotations once at the end via the Python API (``ml.apply_catalog_annotations()``).",
+            "title": "Update Navbar",
+            "type": "boolean"
+          },
+          "use_hatrac": {
+            "default": true,
+            "description": "When true (default) the ``URL`` column is wired with the Hatrac upload template (Chaise's file-upload UI deposits bytes into Hatrac). False yields a plain-string URL column for assets whose bytes live elsewhere.",
+            "title": "Use Hatrac",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "asset_name"
+        ],
+        "title": "deriva_ml_create_asset_tableArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_create_dataset": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Register a new dataset under an execution for provenance tracking.\n\nWHERE execution_rid COMES FROM. Executions are minted in\nuser-local Python, not on this MCP surface (stateless rule) --\nthere is no create-execution tool to call first. Three routes:\n(1) reuse an existing in-flight execution's RID if this dataset\nis being created as part of that run; (2) for standalone\ncuration, the user runs a small local curation execution\n(``with ml.create_execution(...) as exe:``) and passes its RID\n-- route them to ``rag_search(query=\"execution lifecycle\",\ndoc_type=\"ml-docs\")`` for the pattern; (3) pick an existing\nappropriate execution via ``deriva_ml_list_executions``. Do not\ninvent a RID -- creation fails on an unknown execution_rid.\n\nReturns:\n    JSON string ``{\"status\": \"created\", \"rid\", \"description\",\n    \"dataset_types\", \"current_version\", \"execution_rid\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.create_dataset`` (e.g.\n        invalid execution_rid, unknown dataset_type term).\n\nExample:\n    ``{\"status\": \"created\", \"rid\": \"1-NEW\", \"description\": \"...\",\n    \"dataset_types\": [\"Training\"], \"current_version\": \"0.1.0\",\n    \"execution_rid\": \"1-EXEC\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional list of dataset-type term names to tag the new dataset with.",
+            "title": "Dataset Types"
+          },
+          "description": {
+            "default": "",
+            "description": "Free-text description of the dataset.",
+            "title": "Description",
+            "type": "string"
+          },
+          "execution_rid": {
+            "description": "RID of the parent Execution. Required -- the new dataset's provenance is rooted in this execution. See \"WHERE execution_rid COMES FROM\" above.",
+            "title": "Execution Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional initial semver string (e.g. ``\"1.0.0\"``). If None, DerivaML defaults to ``0.1.0``.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "execution_rid"
+        ],
+        "title": "deriva_ml_create_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_create_feature": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Register a new feature schema on a domain table.\n\nReturns:\n    JSON string ``{\"status\": \"created\", \"feature_name\",\n    \"target_table\", \"feature_table\", \"term_columns\",\n    \"asset_columns\", \"value_columns\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.create_feature`` (e.g. invalid term\n        or asset table).\n\nExample:\n    ``{\"status\": \"created\", \"feature_name\": \"Quality\",\n    \"target_table\": \"Image\", \"feature_table\":\n    \"Execution_Image_Quality\", \"term_columns\": [\"Quality_Type\"],\n    \"asset_columns\": [], \"value_columns\": []}``.",
+      "inputSchema": {
+        "properties": {
+          "assets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Asset tables that can be referenced.",
+            "title": "Assets"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "comment": {
+            "default": "",
+            "description": "Free-text description of the feature.",
+            "title": "Comment",
+            "type": "string"
+          },
+          "feature_name": {
+            "description": "Unique name within the target table.",
+            "title": "Feature Name",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Extra metadata columns/tables/keys.",
+            "title": "Metadata"
+          },
+          "optional": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Column names that may be omitted at insert.",
+            "title": "Optional"
+          },
+          "target_table": {
+            "description": "Domain table the feature attaches to.",
+            "title": "Target Table",
+            "type": "string"
+          },
+          "terms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Vocabulary tables whose terms can be feature values.",
+            "title": "Terms"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "target_table",
+          "feature_name"
+        ],
+        "title": "deriva_ml_create_featureArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_create_vocabulary": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a controlled vocabulary table via deriva-ml.\n\nDelegates to ``DerivaML.create_vocabulary``, which builds the\ncanonical DERIVA vocabulary shape (Name, ID, URI, Description,\nSynonyms with ``ermrest_curie`` / ``ermrest_uri`` pseudo-types\nand the standard key set). The curie template is scoped to\nthe deriva-ml project name, so terms carry stable identifiers\nof the form ``{project}:{RID}``. By default the navigation\nbar is also refreshed so the new vocabulary becomes visible\nin Chaise immediately.\n\nUse this tool in preference to the generic\n``create_vocabulary`` from deriva-mcp-core on any catalog\nthat has the deriva-ml schema installed. Both produce\nphysically-identical tables, but this one applies the\nderiva-ml defaults and side effects.\n\nPopulate terms with deriva-mcp-core's ``add_term`` -- the\nsame tool works for both ml-created and generically-created\nvocabularies because the column shape matches.\n\nReturns:\n    JSON string ``{\"status\": \"created\", \"schema\",\n    \"vocab_name\", \"columns\": [<col_name>, ...]}``. The\n    column list reflects what ``VocabularyTableDef``\n    produced (typically: Name, ID, URI, Description,\n    Synonyms, plus the system columns).\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``deriva_ml.DerivaML.create_vocabulary`` (e.g.\n        duplicate vocab_name, invalid SQL identifier,\n        catalog access failure).\n\nExample:\n    ``{\"status\": \"created\", \"schema\": \"my_project\",\n    \"vocab_name\": \"Tissue_Type\", \"columns\": [\"RID\", \"RCT\",\n    \"RMT\", \"RCB\", \"RMB\", \"Name\", \"ID\", \"URI\", \"Description\",\n    \"Synonyms\"]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "comment": {
+            "default": "",
+            "description": "Optional human-readable description.",
+            "title": "Comment",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Schema name to create the table in. ``None`` (default) means the deriva-ml domain schema.",
+            "title": "Schema"
+          },
+          "update_navbar": {
+            "default": true,
+            "description": "If ``True`` (default), refresh the catalog's navigation bar so the new vocab shows up in Chaise immediately. Set to ``False`` during batch table creation, then apply catalog annotations once at the end via the Python API (``ml.apply_catalog_annotations()`` -- deliberately not exposed as an MCP tool).",
+            "title": "Update Navbar",
+            "type": "boolean"
+          },
+          "vocab_name": {
+            "description": "Name for the new vocabulary table. Must be a valid SQL identifier and unique within the target schema.",
+            "title": "Vocab Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "vocab_name"
+        ],
+        "title": "deriva_ml_create_vocabularyArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_create_workflow": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Register a new workflow (script + Git URL + workflow_type tags).\n\nURL is required. Workflows are deduplicated: if a workflow with the\nsame URL or checksum already exists, returns its RID with\n``status=\"exists\"`` instead of creating a duplicate.\n\n**This tool is idempotent. Do not preflight with\n``deriva_ml_find_workflow_by_url``.**\n\nCalling ``deriva_ml_create_workflow(url=X, checksum=Y, ...)`` twice\nwith the same ``(X, Y)`` returns the SAME RID both times. The first\ncall carries ``status=\"created\"``; the second carries\n``status=\"exists\"``. Both responses point to the same\n``workflow_rid`` -- the LLM can unconditionally use the returned\nRID without branching on ``status``.\n\nThe wrong pattern (do not do this; it wastes a round-trip on the\ndedup the server already performs)::\n\n    # ANTI-PATTERN -- do not do this\n    existing = deriva_ml_find_workflow_by_url(url=X)\n    if \"error\" in existing:  # not found\n        deriva_ml_create_workflow(url=X, checksum=Y, ...)\n    else:\n        workflow_rid = existing[\"rid\"]\n\nThe right pattern::\n\n    # CORRECT -- one round trip, idempotent\n    result = deriva_ml_create_workflow(url=X, checksum=Y,\n                                       name=\"MyPipeline\",\n                                       workflow_type=\"Model_Training\")\n    workflow_rid = result[\"workflow_rid\"]  # works whether new or existing\n\n``deriva_ml_find_workflow_by_url`` is the right tool only when you\ndo NOT intend to create the workflow if it is missing -- e.g. you\nare answering \"is this workflow already registered?\" or you are\nlinking against an existing workflow whose presence you want to\nverify before doing other work. If your intent is \"make sure this\nworkflow exists, creating it if not\", go straight to\n``deriva_ml_create_workflow``.\n\nBoundary rule: the caller (deriva-skills / notebook / hydra-zen\nrunner) computes the Git URL, checksum, and version locally and\npasses them in. The MCP server never runs git introspection.\n\nReturns:\n    JSON string ``{\"status\": \"created\" | \"exists\", \"workflow_rid\",\n    \"name\", \"workflow_type\", \"url\", \"checksum\", \"version\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.create_workflow`` /\n        ``_add_workflow`` (e.g. unknown workflow_type term, or\n        catalog write failure).\n\nExample:\n    ``{\"status\": \"created\", \"workflow_rid\": \"1-WF\",\n    \"name\": \"MyPipeline\", \"workflow_type\": [\"Model_Training\"],\n    \"url\": \"https://github.com/example/repo/blob/abc/main.py\",\n    \"checksum\": \"abc123\", \"version\": \"1.0.0\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "checksum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Git object hash of the workflow file. Used as a secondary dedup key.",
+            "title": "Checksum"
+          },
+          "description": {
+            "default": "",
+            "description": "Free-text description of what the workflow does.",
+            "title": "Description",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "name": {
+            "description": "Human-readable name of the workflow.",
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "description": "Git URL pinned to a specific commit (REQUIRED).",
+            "title": "Url",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional semver string for the workflow release.",
+            "title": "Version"
+          },
+          "workflow_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "description": "Type(s) tag \u2014 single string or list. Each must be a term in the ``Workflow_Type`` vocabulary.",
+            "title": "Workflow Type"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "name",
+          "workflow_type",
+          "url"
+        ],
+        "title": "deriva_ml_create_workflowArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_delete_dataset": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Soft-delete a dataset (sets ``Deleted=True`` on the catalog row).\n\nWith ``recurse=True``, also soft-deletes the dataset's nested\nchildren. Without ``recurse``, a dataset that has parents (i.e. is\nnested in another dataset) cannot be deleted; the upstream raises.\n\nReturns:\n    JSON string ``{\"status\": \"deleted\", \"dataset_rid\", \"recursive\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.delete_dataset`` (e.g. dataset not\n        found, dataset is nested and ``recurse=False``).\n\nExample:\n    ``{\"status\": \"deleted\", \"dataset_rid\": \"1-AAAA\",\n    \"recursive\": false}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to delete.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "recurse": {
+            "default": false,
+            "description": "If True, also soft-delete nested child datasets.",
+            "title": "Recurse",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_delete_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_delete_dataset_members": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Remove records from a dataset.\n\nThe records themselves are NOT deleted -- only the association\nrows linking them to the dataset are removed.\n\nPer ADR-0003 (deriva-ml 1.34+), removing members flips the\ndataset to a *dev* version (``<last_release>.post1.devN``),\nnot a released version. To mint a stable, citable released\nlabel, call ``deriva_ml_release_dataset`` after the mutation. The\nreturned ``new_version`` will be a dev label.\n\nReturns:\n    JSON string ``{\"status\": \"removed\", \"removed_count\",\n    \"dataset_rid\", \"new_version\"}``. ``new_version`` is a\n    dev label; call ``deriva_ml_release_dataset`` to promote to a\n    released label.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.delete_dataset_members``\n        (e.g. RID not part of dataset).\n\nExample:\n    ``{\"status\": \"removed\", \"removed_count\": 2, \"dataset_rid\":\n    \"1-AAAA\", \"new_version\": \"0.4.0.post1.dev2\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to remove members from.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "description": "Free-text description recorded with the dev row's ``Description`` column. **Replaces** any prior dev-period description rather than appending.",
+            "title": "Description",
+            "type": "string"
+          },
+          "execution_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional execution to attribute the change to.",
+            "title": "Execution Rid"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "member_rids": {
+            "description": "List of member RIDs to remove.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Member Rids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid",
+          "member_rids"
+        ],
+        "title": "deriva_ml_delete_dataset_membersArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_delete_feature": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Remove a feature definition and all its values.\n\nDESTRUCTIVE: this drops every value ever recorded for the\nfeature (ground truth AND model predictions, from every\nexecution), not just the definition. Before calling, run\n``deriva_ml_list_feature_values(table, feature_name,\npreflight_count=True)`` and report the count to the user so\nthey can confirm the blast radius -- there is no undo.\n\nReturns:\n    JSON string ``{\"status\": \"deleted\" | \"not_found\",\n    \"feature_name\", \"table\"}``. Audit fires only when the\n    feature actually existed and was deleted.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.delete_feature`` (e.g. permission\n        denied).\n\nExample:\n    ``{\"status\": \"deleted\", \"feature_name\": \"Quality\",\n    \"table\": \"Image\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "feature_name": {
+            "description": "Name of the feature to delete.",
+            "title": "Feature Name",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "table": {
+            "description": "Target table the feature is defined on.",
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table",
+          "feature_name"
+        ],
+        "title": "deriva_ml_delete_featureArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_denormalize_dataset": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Preview a wide-table view (catalog-wide or dataset-scoped).\n\nTWO MODES:\n\n- Catalog-shape (``dataset_rid=None``): returns a size estimate for\n  the denormalized join across ``include_tables``. No rows. Use to\n  scope a download before committing.\n- Dataset-described (``dataset_rid`` set): describes the\n  denormalized view for one dataset. With ``limit > 0``, also\n  returns up to ``limit`` rows (cursor-paged via ``after_rid`` /\n  ``preflight_count``). With ``limit == 0`` (default), returns\n  shape only.\n\nPAGINATION (dataset-row mode): When the row count is unknown, call\nwith ``preflight_count=True`` first to get the planner's estimated\nrow count from the describe plan. Present that to the user, choose\na ``limit``, then call again with ``preflight_count=False``. Use\n``after_rid`` (the RID of the last row from the previous page) to\nadvance the cursor.\n\nNote: ``get_denormalized_as_dict`` materializes the full join\nbefore paging \u2014 for very large datasets, prefer downloading the\nbag and querying it locally rather than paging through this tool.\n\nReturns:\n    Catalog-shape: ``{\"mode\": \"catalog_shape\",\n    \"include_tables\", \"columns\", \"join_path\", \"tables\",\n    \"total_rows\", \"total_asset_bytes\", \"total_asset_size\"}``.\n    Dataset shape only: ``{\"mode\": \"dataset_shape\", \"dataset_rid\",\n    \"version\", \"columns\", \"join_path\", \"row_per\",\n    \"estimated_row_count\", ...}``. Dataset with rows: same as shape\n    plus ``\"rows\", \"returned_count\", \"truncated\", \"next_after_rid\"``.\n    Dataset preflight: ``{\"mode\": \"dataset_preflight\", \"dataset_rid\",\n    \"total_count\", \"entities_fetched\": False, \"action_required\"}``.\n    Preflight REQUIRED (returned instead of rows when the\n    planner's estimate exceeds 10x the requested limit):\n    ``{\"mode\": \"dataset_preflight_required\", \"dataset_rid\",\n    \"estimated_row_count\", \"requested_limit\",\n    \"entities_fetched\": False, \"action_required\"}`` -- follow\n    its instruction (confirm with ``preflight_count=True``,\n    then pick a larger limit) rather than retrying blindly.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.estimate_denormalized_size`` or\n        ``deriva_ml.dataset.dataset.Dataset.describe_denormalized``\n        / ``get_denormalized_as_dict``.\n\nExample:\n    Catalog-shape: ``{\"mode\": \"catalog_shape\", \"include_tables\":\n    [\"Image\"], \"columns\": [[\"Image.RID\", \"text\"]], \"join_path\":\n    [\"Image\"], \"total_rows\": 1000, ...}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Cursor for paging row results. Dataset mode only.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, scope to one dataset. If None, catalog-wide shape mode.",
+            "title": "Dataset Rid"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "include_tables": {
+            "description": "Tables to include in the denormalized join. REQUIRED in both modes.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Include Tables",
+            "type": "array"
+          },
+          "limit": {
+            "default": 0,
+            "description": "If 0 (default), shape only. If > 0, also return up to ``limit`` rows (capped at 1000). Dataset mode only.",
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the planner's row-count estimate. Dataset mode only.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "row_per": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Anchor table for the join (advanced; usually None).",
+            "title": "Row Per"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional dataset version (dataset mode only).",
+            "title": "Version"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "FK path hints (advanced; usually None).",
+            "title": "Via"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "include_tables"
+        ],
+        "title": "deriva_ml_denormalize_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_describe_rid": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Describe a RID: which table it lives in, what kind of thing it is, what to call next.\n\nSTEP 0 of the ordered query strategy (see\n``deriva_ml_getting_started``): when the user hands you a bare\nRID and you don't know what it identifies, call this FIRST --\ndo not guess by trying deriva_ml_get_dataset /\nderiva_ml_get_execution in turn, and do not go schema-spelunking.\nOne call resolves the RID catalog-wide (ERMrest RID resolution),\nclassifies it (dataset / workflow / execution / vocabulary_term /\nasset / association / entity), and names the right next tool.\n\nReturns:\n    JSON string: ``{\"rid\", \"schema\", \"table\", \"kind\",\n    \"suggestion\", \"resource_uri\"}``. ``resource_uri`` is the\n    matching ``deriva://catalog/.../deriva-ml/<kind>/{rid}``\n    resource for dataset / workflow / execution / asset RIDs,\n    else ``null``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}`` -- propagated\n        from ``DerivaML.resolve_rid`` when the RID does not\n        exist in the catalog.\n\nExample:\n    ``{\"rid\": \"1-ABCD\", \"schema\": \"deriva-ml\",\n    \"table\": \"Execution\", \"kind\": \"execution\",\n    \"suggestion\": \"Call deriva_ml_get_execution(rid)...\",\n    \"resource_uri\":\n    \"deriva://catalog/h/1/deriva-ml/execution/1-ABCD\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "rid": {
+            "description": "The RID to describe (e.g. ``\"1-ABCD\"``). Any table, any schema.",
+            "title": "Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "rid"
+        ],
+        "title": "deriva_ml_describe_ridArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_assets": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find assets across one or all asset tables, filtered by asset_type.\n\nCross-table query surface for the Python\n``DerivaML.find_assets`` method. Use this when you have an\nidentifying piece of info (``asset_type``) but don't know which\nasset table to look in -- a single call discovers assets by\ntype across every asset table in the catalog, instead of\nenumerating asset tables and issuing N parallel\n``deriva_ml_list_assets`` calls plus client-side filtering.\n\nAt least one of ``asset_type`` or ``asset_table`` must be set.\nCalling with neither would return every asset in every asset\ntable, which is wasteful: use ``deriva_ml_list_assets`` per\ntable when you want the full contents of one table, or scope\nthis tool with an identifier when you want a focused search.\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the\ntwo-step pagination flow.\n\n``asset_types`` field note: execution-linked assets carry an\nauto-assigned ``Input_File`` or ``Output_File`` tag in\n``asset_types`` alongside any caller-supplied content tags\n(per the deriva-ml ``Asset_Role`` contract; see\n``deriva_ml_concepts``). Filter with subset/any-of semantics,\nnot exact-set equality, when matching on content tags.\n\nReturns:\n    Page: ``{\"assets\": [{\"rid\", \"filename\", \"length\", \"md5\",\n    \"asset_table\", \"asset_types\"}, ...], \"count\", \"truncated\",\n    \"next_after_rid\"}``. The ``asset_table`` field on each row\n    identifies which asset table the asset came from -- the\n    information a caller needs to act on cross-table results.\n    Preflight: ``{\"total_count\", \"entities_fetched\": False,\n    \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``deriva_ml.DerivaML.find_assets`` (e.g. unknown\n        asset table or asset_type term). Validation errors\n        (neither identifier supplied) also return as\n        ``{\"error\": ...}``.\n\nExample:\n    ``{\"assets\": [{\"rid\": \"1-AAAA\", \"filename\": \"model.pt\",\n    \"length\": 12345, \"md5\": \"abc\", \"asset_table\":\n    \"Trained_Model\", \"asset_types\": [\"Model_File\"]}, {\"rid\":\n    \"1-BBBB\", \"filename\": \"v2.pt\", \"length\": 9876, \"md5\":\n    \"def\", \"asset_table\": \"Model_Variant\", \"asset_types\":\n    [\"Model_File\"]}], \"count\": 2, \"truncated\": false,\n    \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "asset_table": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional asset table name (e.g. ``\"Image\"``, ``\"Trained_Model\"``). When set, restricts the search to that one table -- shape-equivalent to ``deriva_ml_list_assets(asset_table=...)`` with the additional ``asset_type`` filter applied.",
+            "title": "Asset Table"
+          },
+          "asset_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Asset_Type term name to filter by. Only assets carrying this type are returned. If ``asset_table`` is None this scans every asset table in the catalog.",
+            "title": "Asset Type"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max assets per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_find_assetsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_dataset_executions": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find executions that used a dataset (input, output, or any).\n\nDistinct from ``deriva_ml_list_executions(dataset=...)`` to surface\nthe dataset-centric query as a first-class tool -- the LLM intent\n(\"which runs used this dataset?\") differs from the general\n\"browse executions\" intent, mirroring the\n``deriva_ml_find_workflow_executions`` precedent.\n\nThe per-row ``dataset_role`` is derived **relationally**, never\nfrom a config file: ``\"input\"`` means the execution consumed the\ndataset (a ``Dataset_Execution`` edge); ``\"output\"`` means the\nexecution authored the dataset version (a ``Dataset_Version``\nauthorship). Each returned row also carries ``dataset_version``\n(the pinned version when ``dataset_version`` is supplied, else\nnull).\n\nReturns:\n    Same shape as ``deriva_ml_list_executions`` with a dataset\n    filter active: each execution row carries ``dataset_role``\n    and ``dataset_version`` in addition to the summary fields.\n    Preflight: ``{\"total_count\", \"entities_fetched\": False,\n    \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.find_executions``.\n\nExample:\n    ``{\"executions\": [{\"rid\": \"1-EXEC\", \"workflow_rid\": \"1-WF\",\n    \"status\": \"Stopped\", \"dataset_role\": \"input\",\n    \"dataset_version\": \"1.2.0\", ...}], \"count\": 1,\n    \"truncated\": false, \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset whose executions to find.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "dataset_role": {
+            "default": "any",
+            "description": "``\"input\"`` (consumed the dataset), ``\"output\"`` (produced the dataset version), or ``\"any\"`` (both, default).",
+            "enum": [
+              "input",
+              "output",
+              "any"
+            ],
+            "title": "Dataset Role",
+            "type": "string"
+          },
+          "dataset_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, pin the query to this dataset version via a ``DatasetSpec``; otherwise the bare RID resolves to the current/live state.",
+            "title": "Dataset Version"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max executions per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "sort": {
+            "default": false,
+            "description": "If True, return results newest-first by record creation time. Recommended for \"show me the most recent runs\" queries. Default False preserves the stable RID-ascending order used for cursor pagination.",
+            "title": "Sort",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional ``ExecutionStatus`` filter.",
+            "title": "Status"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_find_dataset_executionsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_datasets_referencing": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find datasets that contain members from a given table.\n\nImpact analysis for schema evolution: before altering or\ndropping a table (or one of its columns), ask which datasets\nwould be affected. This is the reverse direction of\n``deriva_ml_list_dataset_element_types`` -- that tool says\n\"which tables CAN be dataset members\"; this one says \"which\ndatasets DO hold members of this table right now\".\n\nReturns:\n    JSON string ``{\"table\", \"column\", \"count\", \"references\":\n    [{\"dataset_rid\", \"element_table\", \"member_count\"}, ...]}``.\n    ``count == 0`` with empty ``references`` means no dataset\n    currently holds members of this table -- a normal answer,\n    not an error.\n\nRaises:\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` -- e.g.\n        when ``table`` does not exist in the catalog.\n\nExample:\n    ``{\"table\": \"Image\", \"column\": null, \"count\": 2,\n    \"references\": [{\"dataset_rid\": \"1-AAAA\", \"element_table\":\n    \"Image\", \"member_count\": 550}, {\"dataset_rid\": \"1-BBBB\",\n    \"element_table\": \"Image\", \"member_count\": 110}]}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional column name. When set, only report datasets whose association with ``table`` involves this column. When None (default), any reference counts.",
+            "title": "Column"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "table": {
+            "description": "Name of the table to check (e.g. ``\"Image\"``).",
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table"
+        ],
+        "title": "deriva_ml_find_datasets_referencingArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_executions_consuming": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Forward lineage: find the executions that CONSUMED an artifact.\n\nThe forward complement of ``deriva_ml_get_lineage`` (which walks\nbackward from an artifact to its producers). Given a Dataset or\nasset RID, returns the executions that took it as an INPUT --\nthe \"is it safe to delete / modify this?\" question. An empty\nresult means no RECORDED consumption (producers are not\nconsumers and are excluded).\n\nDispatch is by resolved RID kind: Dataset RIDs follow input\n``Dataset_Execution`` edges; asset RIDs follow the asset's\n``<Asset>_Execution`` association with ``Asset_Role=\"Input\"``.\nOther RID kinds (workflows, vocabulary terms, plain entities)\nare not consumption-shaped and return an error envelope.\n\nReturns:\n    JSON string ``{\"rid\", \"count\", \"consumers\": [execution\n    summary, ...]}`` where each summary carries ``rid`` /\n    ``workflow_rid`` / ``status`` / ``description`` / timing\n    fields. ``count == 0`` with empty ``consumers`` is the\n    normal \"nothing consumed this\" answer, not an error.\n\nRaises:\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` -- e.g.\n        when ``rid`` does not exist or is not a Dataset/asset.\n\nExample:\n    ``{\"rid\": \"1-DS01\", \"count\": 2, \"consumers\": [{\"rid\":\n    \"1-EXEC-A\", \"workflow_rid\": \"1-WF01\", \"status\": \"Uploaded\",\n    ...}, ...]}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "rid": {
+            "description": "RID of a Dataset or an asset-table row.",
+            "title": "Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "rid"
+        ],
+        "title": "deriva_ml_find_executions_consumingArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_experiments": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find executions that are Hydra-driven experiments.\n\nReturns executions that have a Hydra configuration asset\n(``*-config.yaml`` in ``Execution_Metadata``). Experiment\ndetail (``config_choices``, ``model_config``) lives on the\n``experiment`` field of the execution DETAIL resource --\nread ``deriva://catalog/{h}/{c}/deriva-ml/execution/{rid}``\nper execution. (The ``deriva_ml_get_execution`` tool returns\nthe summary shape, which does NOT carry ``experiment``.)\n\nReturns execution summaries in the same shape as\n``deriva_ml_list_executions`` -- the two can be used\ninterchangeably by callers that only need summary fields.\n\nReturns:\n    Page: ``{\"executions\": [...], \"count\", \"truncated\",\n    \"next_after_rid\"}``. Preflight: ``{\"total_count\",\n    \"entities_fetched\": False, \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.find_experiments`` or\n        ``ExecutionStatus`` parsing.\n\nExample:\n    ``{\"executions\": [{\"rid\": \"1-EXEC\", \"workflow_rid\":\n    \"1-WF\", \"status\": \"Uploaded\", ...}], \"count\": 2,\n    \"truncated\": false, \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max experiments per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, restrict to one ``ExecutionStatus`` value (e.g. ``\"Uploaded\"``, ``\"Stopped\"``).",
+            "title": "Status"
+          },
+          "workflow_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, restrict to experiments of this workflow (by RID).",
+            "title": "Workflow Rid"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_find_experimentsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_feature_producers": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find the executions that wrote feature values onto a dataset's members.\n\nThe feature leg of provenance: a feature value is the binding\n(member, value, execution), so every execution bound to a\ndataset's members contributed to it. \"Members\" follows\nforeign-key reachability -- an ``Image`` feature counts for a\ndataset whose direct members are ``Subject`` rows that the\nimages reference. Answers \"who annotated / labeled / scored\nthis dataset?\" in one call, without walking the full closure\n(``deriva_ml_lookup_provenance`` includes these same facts as\n``member_binding`` arcs).\n\nReturns:\n    JSON string ``{\"dataset_rid\", \"version\", \"count\",\n    \"truncated\", \"producers\": [{\"execution_rid\",\n    \"feature_name\", \"element_type\", \"value_count\"}, ...]}``,\n    one entry per (execution, feature, element type) group,\n    sorted by feature name then element type. ``execution_rid``\n    is ``null`` when feature values carry no execution (a\n    provenance gap). ``count == 0`` means no member has\n    bindings -- a normal answer. ``truncated`` is True past\n    1000 groups; use ``ml.find_feature_producers`` in local\n    Python for the full list.\n\nRaises:\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` when\n        ``dataset_rid`` is not a dataset or ``version`` is not\n        one of its recorded versions.\n\nExample:\n    ``{\"dataset_rid\": \"1-DS01\", \"version\": null, \"count\": 2,\n    \"truncated\": false, \"producers\": [{\"execution_rid\":\n    \"1-GRADE\", \"feature_name\": \"Diagnosis\", \"element_type\":\n    \"Image\", \"value_count\": 550}, {\"execution_rid\": \"1-PRED\",\n    \"feature_name\": \"Diagnosis\", \"element_type\": \"Image\",\n    \"value_count\": 550}]}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "RID of the dataset whose members' bindings to inspect.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional dataset version. ``None`` (default) evaluates against the live catalog -- everyone who has EVER annotated these members. A version evaluates against that version's catalog snapshot -- only the bindings that existed when the version was cut. An unreleased dev version (``<release>.post1.devN``) has no snapshot until ``deriva_ml_release_dataset``, so it evaluates against the live catalog (``deriva_ml_lookup_provenance`` reports the same case as a ``snapshot_chain_break`` gap).",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_find_feature_producersArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_features_referencing": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find feature definitions whose association table references a table.\n\nImpact analysis for schema evolution: a feature's association\ntable carries foreign keys to its target table, its vocabulary\n(term) tables, and its asset tables. Before altering or\ndropping any of those tables (or one of their columns), ask\nwhich feature definitions would be affected. This is the\nreverse direction of ``deriva_ml_list_features`` -- that tool\nsays \"which features are defined ON this target table\"; this\none says \"which features REFER TO this table from any FK role\n(target, vocabulary, or asset)\".\n\nReturns:\n    JSON string ``{\"table\", \"column\", \"count\", \"references\":\n    [{\"feature_name\", \"target_table\", \"feature_table\",\n    \"referencing_columns\"}, ...]}``. ``count == 0`` with empty\n    ``references`` means no feature references this table -- a\n    normal answer, not an error.\n\nRaises:\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` -- e.g.\n        when ``table`` does not exist in the catalog.\n\nExample:\n    ``{\"table\": \"ImageQuality\", \"column\": null, \"count\": 1,\n    \"references\": [{\"feature_name\": \"Quality\", \"target_table\":\n    \"Image\", \"feature_table\": \"Execution_Image_Quality\",\n    \"referencing_columns\": [\"ImageQuality\"]}]}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional column name on ``table``. When set, only report features whose FK references this specific column. When None (default), any referenced column counts.",
+            "title": "Column"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "table": {
+            "description": "Name of the table to check (e.g. a vocabulary table like ``\"ImageQuality\"`` or an asset table).",
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table"
+        ],
+        "title": "deriva_ml_find_features_referencingArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_workflow_by_url": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Look up a workflow by Git URL or checksum.\n\nCritical for hydra-zen configs that carry only the URL. The URL\nshould be a GitHub URL pointing to a specific commit, or the Git\nobject hash (checksum) of the workflow file.\n\n**Use this tool only for read-only intent.** If your goal is to\nensure a workflow exists -- creating it if missing -- call\n``deriva_ml_create_workflow`` directly. That tool is idempotent on\n``(url, checksum)``: the second call returns the existing RID\nwith ``status=\"exists\"`` rather than creating a duplicate.\nPreflight-then-create with this tool wastes a round-trip on the\ndedup ``create_workflow`` already performs internally.\n\nReturns:\n    JSON string with the workflow summary:\n    ``{\"rid\", \"name\", \"url\", \"checksum\", \"version\",\n    \"workflow_type\", \"description\"}``.\n\nRaises:\n    RuntimeError: If no workflow with the given URL or checksum\n        exists, propagated from\n        ``deriva_ml.DerivaML.lookup_workflow_by_url`` (returned\n        as ``{\"error\": ...}``).\n\nExample:\n    ``{\"rid\": \"1-WF\", \"name\": \"MyPipeline\",\n    \"url\": \"https://github.com/example/repo/blob/abc/main.py\",\n    \"checksum\": \"abc123\", \"version\": \"1.0.0\",\n    \"workflow_type\": [\"Model_Training\"], \"description\": \"\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "url_or_checksum": {
+            "description": "GitHub URL with commit hash, or Git object hash (checksum) of the workflow file.",
+            "title": "Url Or Checksum",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "url_or_checksum"
+        ],
+        "title": "deriva_ml_find_workflow_by_urlArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_find_workflow_executions": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Find all executions of a specific workflow.\n\nDistinct from ``deriva_ml_list_executions(workflow_rid=...)`` to surface\nthe workflow-centric query as a first-class tool \u2014 the LLM\nintent (\"show me runs of this workflow\") differs from the\ngeneral \"browse executions\" intent.\n\nReturns:\n    Same shape as ``deriva_ml_list_executions``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.find_executions``.\n\nExample:\n    ``{\"executions\": [...], \"count\": 3, \"truncated\": false,\n    \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max executions per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "sort": {
+            "default": false,
+            "description": "If True, return results newest-first by record creation time. Recommended for \"show me the most recent runs\" queries. Default False preserves the stable RID-ascending order used for cursor pagination.",
+            "title": "Sort",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional ``ExecutionStatus`` filter.",
+            "title": "Status"
+          },
+          "workflow_rid": {
+            "description": "The RID of the workflow whose executions to list.",
+            "title": "Workflow Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "workflow_rid"
+        ],
+        "title": "deriva_ml_find_workflow_executionsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_dataset": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read one dataset's full summary, optionally with version history.\n\nReturns:\n    ``DatasetDetail`` JSON shape -- see\n    ``deriva_ml_mcp_plugin._response_models``.\n\nNote:\n    v2.0 wire change vs v1.x: the field key is\n    ``version_history`` (was ``history`` in v1.x). This unifies\n    the tool's wire shape with the resource's wire shape (the\n    ``deriva://catalog/{h}/{c}/deriva-ml/dataset/{rid}`` resource has\n    always used ``version_history``). The two surfaces now\n    return identical wire shapes; consumers can switch freely\n    between tool and resource without re-mapping field names.\n    The field is always present (was conditionally omitted in\n    v1.x); when ``include_history=False`` it's an empty list.\n\nRaises:\n    RuntimeError: If the dataset RID doesn't exist, propagated from\n        ``deriva_ml.DerivaML.lookup_dataset`` (returned as\n        ``{\"error\": ...}``).\n\nExample:\n    ``{\"rid\": \"1-AAAA\", \"description\": \"Training set\",\n    \"dataset_types\": [\"Training\"], \"current_version\": \"1.0.0\",\n    \"cite_url\": \"https://example.org/id/1/1-AAAA@350-XXXX-YYYY\",\n    \"version_history\": []}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to retrieve.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "include_history": {
+            "default": false,
+            "description": "If True, populate the ``version_history`` field with the full dataset version history. When False, ``version_history`` is present but empty.",
+            "title": "Include History",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_get_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_dataset_spec": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Generate a ``DatasetSpecConfig(...)`` snippet for a hydra-zen config.\n\nSame payload as the\n``deriva://catalog/{h}/{c}/deriva-ml/dataset/{rid}/spec`` resource --\nthe two share an internal helper so the payloads cannot drift.\nThe resource form omits the ``version`` parameter (always uses\ncurrent version with a warning); callers needing to pin a\nspecific version use the tool.\n\nReturns:\n    JSON string ``{\"spec\": \"DatasetSpecConfig(rid=\\\"...\\\",\n    version=\\\"...\\\")\", \"dataset_rid\", \"version\", \"description\",\n    \"dataset_types\", \"warning\": str | null}``. ``warning`` is set when\n    ``version`` was None and the current version was substituted.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.lookup_dataset`` when the RID is invalid.\n\nExample:\n    ``{\"spec\": \"DatasetSpecConfig(rid=\\\"1-AAAA\\\", version=\\\"1.0.0\\\")\",\n    \"dataset_rid\": \"1-AAAA\", \"version\": \"1.0.0\", \"description\": \"...\",\n    \"dataset_types\": [\"Training\"], \"warning\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Specific version to pin. If omitted, falls back to the dataset's current version and emits a warning recommending an explicit pin for reproducibility.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_get_dataset_specArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_execution": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read one execution's summary by RID.\n\nFIRST CALL for any execution-detail question (status, duration,\ndescription). When the question also implicates the run's\ninputs, outputs, or related artifacts, chain into\n``deriva_ml_get_lineage`` next; for the nested-execution tree\nuse ``deriva_ml_list_execution_parents`` /\n``deriva_ml_list_execution_children``. For the bundled DETAIL\nshape (inputs + outputs + ``experiment`` in one fetch), read the\n``deriva://catalog/{h}/{c}/deriva-ml/execution/{rid}`` resource\ninstead (resource-capable clients). Raw ``query_attribute``\njoins over the Execution association tables are the fallback\nfor when these tools fail or don't cover the question (e.g.\ndomain-specific relationships outside the ML provenance graph)\n-- they encode a graph traversal that is easy to get subtly\nwrong by hand.\n\nReturns:\n    JSON string with the execution summary: ``{\"rid\",\n    \"workflow_rid\", \"status\", \"description\", \"start_time\",\n    \"stop_time\", \"duration\", \"download_duration\",\n    \"upload_duration\"}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.lookup_execution`` (e.g. unknown RID).\n\nExample:\n    ``{\"rid\": \"1-EXEC\", \"workflow_rid\": \"1-WF\", \"status\": \"Stopped\",\n    \"description\": \"training run\", \"start_time\": \"...\",\n    \"stop_time\": \"...\", \"duration\": \"...\",\n    \"download_duration\": null, \"upload_duration\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "execution_rid": {
+            "description": "The RID of the execution to retrieve.",
+            "title": "Execution Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "execution_rid"
+        ],
+        "title": "deriva_ml_get_executionArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_feature": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read the full schema of one feature for building value records.\n\nReturns:\n    ``{\"feature_name\", \"target_table\",\n    \"feature_table\", \"comment\", \"term_columns\": [{\"name\",\n    \"nullok\"}, ...], \"asset_columns\": [{\"name\", \"nullok\"}, ...],\n    \"value_columns\": [{\"name\", \"type\", \"nullok\", \"default\"},\n    ...]}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.lookup_feature`` (e.g. unknown\n        feature).\n\nExample:\n    ``{\"feature_name\": \"Quality\", \"target_table\": \"Image\",\n    \"feature_table\": \"Execution_Image_Quality\", \"comment\": \"...\",\n    \"term_columns\": [{\"name\": \"Quality_Type\", \"nullok\": false}],\n    \"asset_columns\": [], \"value_columns\": [{\"name\": \"score\",\n    \"type\": \"float4\", \"nullok\": true, \"default\": null}]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "feature_name": {
+            "description": "Name of the feature to inspect.",
+            "title": "Feature Name",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "table": {
+            "description": "Target table the feature is defined on.",
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table",
+          "feature_name"
+        ],
+        "title": "deriva_ml_get_featureArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_guide": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Fetch a DerivaML or generic-catalog guide by name.\n\nFor a guide this plugin owns, returns its full body. For a\nderiva-mcp-core tier-1 guide, returns a short redirect pointing at\nthe ``/<server>:<name>`` slash-command prompt (core guide bodies are\nnot retrievable through this plugin). For an unknown name, returns a\nstructured error listing valid names.\n\nReturns:\n    The guide body, a redirect string, or a JSON ``{\"error\": ...}``\n    payload for an unknown name.\n\nExample:\n    >>> deriva_ml_get_guide(\"deriva_ml_concepts\")  # doctest: +SKIP\n    '...the five core abstractions...'",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "The guide name, as advertised in the primer manifest.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "deriva_ml_get_guideArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_lineage": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Walk the data-flow provenance chain behind an artifact.\n\nGiven a Dataset, Asset, Feature value, or Execution RID,\nreturns a tree of producing executions and their consumed\ninputs back to the natural root of every branch. Replaces\nwhat would otherwise be 5-15 round-trips through typed read\nmethods with one call.\n\nUSE THIS FIRST FOR PROVENANCE. For \"how do these relate\"\nquestions (which datasets/assets a run consumed or produced,\nasset provenance, the full chain behind an artifact), start\nhere -- typically chained right after a successful\n``deriva_ml_get_execution`` when the question implicates the\nrun's inputs/outputs. Reconstructing the answer with\n``query_attribute`` / ``query_aggregate`` joins across the raw\nassociation tables (``Dataset_Execution``, ``Execution_Asset``,\n``*_Execution``, ``Dataset_*``, etc.) is the FALLBACK, not the\nopening move: the correct traversal (which FK to follow, the\ndataset VERSION per edge, the input-vs-output ROLE,\nnested-execution recursion) is non-trivial and a hand-built\njoin gets it subtly wrong. Go raw only when this tool errors,\nwhen the question needs a shape it can't express, or when the\nrelationship is domain-specific (a domain-schema association\ntable outside the ML provenance graph, which this tool does\nnot model).\n\nThe walk follows **data-flow parents only**: for each\nexecution node, the parents are the producing executions of\nits consumed datasets and assets. This tool does NOT walk\n``Execution_Execution`` (orchestration links) -- that's a\ndifferent question (use ``deriva_ml_list_execution_parents``\n/ ``deriva_ml_list_execution_children`` for the orchestration\nview). See deriva-ml ADR-0001 for the rationale.\n\nLineage vs. provenance: this tool walks ONE producing-execution\nchain as a tree. For \"everything that contributed to X\" --\ndataset-version authors, executions that bound feature values\nonto a dataset's members, and a typed list of the gaps the walk\ncould not resolve -- use ``deriva_ml_lookup_provenance`` (the\ntransitive closure). For just \"who annotated this dataset's\nmembers?\", ``deriva_ml_find_feature_producers`` is the cheap\nsingle-dataset answer.\n\nDataset roots: ``root.producing_execution`` is the dataset's\nORIGIN (the author of its first recorded version), so it need\nnot equal ``lineage.execution``. ``root.version`` is the\ncurrent version, ``root.version_history`` lists every\nversion's author, and ``root.origin_recorded`` is False when\nthe origin is the unknown-provenance sentinel or unrecorded.\nEach node's ``execution.workflow`` carries the workflow's\n``url`` / ``version`` / ``checksum`` (``version`` is when the\nWorkflow row was first registered, not necessarily the code a\ngiven run used).\n\nSame shape as the\n``deriva://catalog/{h}/{c}/deriva-ml/lineage/{rid}`` resource -- the\ntwo share an internal helper so the payloads cannot drift.\n\nReturns:\n    JSON string of the LineageResult: ``{\"root\": {...}, \"lineage\":\n    {... tree of producing executions ...}, \"executions_visited\":\n    int, \"walked_complete\": bool, \"cycle_detected\": bool,\n    \"depth_capped\": bool}``. ``lineage`` is ``None`` when the\n    artifact has no producing-execution link (manually-inserted\n    data with no provenance link).\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``deriva_ml.DerivaML.lookup_lineage`` (RID not\n        found, RID points at a Workflow, RID's table cannot\n        be classified).\n\nExample:\n    ``{\"root\": {\"rid\": \"2-PRED1\", \"type\": \"Asset\", ...},\n    \"lineage\": {\"execution\": {...}, \"consumed_datasets\": [...],\n    \"consumed_assets\": [...], \"parents\": [...]},\n    \"executions_visited\": 3, \"walked_complete\": true,\n    \"cycle_detected\": false, \"depth_capped\": false}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Number of parent levels to walk from the immediate producing execution. ``None`` (default) walks to the root. ``0`` returns only the immediate producing execution node. ``N>0`` walks ``N`` levels up.",
+            "title": "Depth"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "max_executions": {
+            "default": 500,
+            "description": "Defensive cap on distinct executions the walk will expand. Default 500. If exceeded, ``walked_complete`` is set to False and the partial tree is returned.",
+            "title": "Max Executions",
+            "type": "integer"
+          },
+          "rid": {
+            "description": "RID of any Dataset, Asset, Feature value, or Execution. Workflow RIDs are not lineage-shaped and produce a clear error.",
+            "title": "Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "rid"
+        ],
+        "title": "deriva_ml_get_lineageArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_get_workflow": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read full details of one workflow by RID.\n\nReturns:\n    JSON string with the workflow summary:\n    ``{\"rid\", \"name\", \"url\", \"checksum\", \"version\",\n    \"workflow_type\", \"description\"}``.\n\nRaises:\n    RuntimeError: If the workflow RID doesn't exist, propagated\n        from ``deriva_ml.DerivaML.lookup_workflow`` (returned as\n        ``{\"error\": ...}``).\n\nExample:\n    ``{\"rid\": \"1-WF\", \"name\": \"MyPipeline\",\n    \"url\": \"https://github.com/example/repo\", \"checksum\": \"abc123\",\n    \"version\": \"1.0.0\", \"workflow_type\": [\"Model_Training\"],\n    \"description\": \"\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "workflow_rid": {
+            "description": "The RID of the workflow to retrieve.",
+            "title": "Workflow Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "workflow_rid"
+        ],
+        "title": "deriva_ml_get_workflowArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_assets": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List the rows in one asset table, with cursor pagination.\n\nUse this when you know WHICH asset table to read. To find assets\nby ``Asset_Type`` term across all asset tables, use\n``deriva_ml_find_assets`` instead. Neither tool matches a\nfilename, MD5 or URL: for that, query the asset table with core\n``get_entities`` / ``query_attribute``.\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.\n\n``asset_types`` field note: execution-linked assets carry an\nauto-assigned ``Input_File`` or ``Output_File`` tag in\n``asset_types`` alongside any caller-supplied content tags\n(per the deriva-ml ``Asset_Role`` contract; see\n``deriva_ml_concepts``). Filter with subset/any-of semantics,\nnot exact-set equality, when matching on content tags.\n\nReturns:\n    Page: ``{\"assets\": [{\"rid\", \"filename\",\n    \"length\", \"md5\", \"asset_table\", \"asset_types\"}, ...],\n    \"count\", \"truncated\", \"next_after_rid\"}``. Preflight:\n    ``{\"total_count\", \"entities_fetched\": False,\n    \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``deriva_ml.DerivaML.list_assets`` (e.g. unknown\n        asset table or non-asset table).\n\nExample:\n    ``{\"assets\": [{\"rid\": \"1-AAAA\", \"filename\": \"scan.png\",\n    \"length\": 12345, \"md5\": \"abc\", \"asset_table\": \"Image\",\n    \"asset_types\": [\"Training_Data\", \"Output_File\"]}],\n    \"count\": 1, \"truncated\": false, \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "asset_table": {
+            "description": "Name of the asset table to list (e.g. ``\"Image\"``, ``\"Trained_Model\"``).",
+            "title": "Asset Table",
+            "type": "string"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max assets per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "asset_table"
+        ],
+        "title": "deriva_ml_list_assetsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_dataset_element_types": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List all tables registered as valid dataset member types.\n\nNo tool-specific arguments beyond the standard\n``hostname`` / ``catalog_id`` pair. No pagination \u2014 element\ntypes are bounded (typically 1-20 per catalog).\n\nReturns:\n    JSON string ``{\"element_types\": [{\"name\", \"schema\"}, ...],\n    \"count\": N}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.list_dataset_element_types``.\n\nExample:\n    ``{\"element_types\": [{\"name\": \"Image\", \"schema\": \"domain\"}],\n    \"count\": 1}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_list_dataset_element_typesArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_dataset_members": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List a dataset's members, grouped by element type.\n\nTWO MODES:\n\n- Summary mode (``element_table=None``): returns per-table counts, no\n  rows. Bounded output. Use this to discover what's in a dataset.\n- Page mode (``element_table`` set): returns paged rows from one\n  table. Standard cursor pagination via\n  ``limit`` / ``after_rid`` / ``preflight_count``.\n\nWorkflow: call with ``element_table=None`` first to see the shape;\nthen call again with ``element_table`` set to drill into one table.\n\nUSE THIS (not raw ``query_attribute`` joins over the\n``Dataset_<Type>`` association tables) for \"what's in dataset X\"\nquestions. Membership is VERSION-pinned and may recurse into\nnested child datasets -- a raw association join sees only the\ncurrent unversioned rows of one element table and silently\nmisses both. Raw queries are the fallback for questions this\ntool's shape can't express, not the opening move.\n\n``recurse=True`` and ``version`` apply to BOTH modes \u2014 summary counts\nreflect the recursive/versioned member set just like page rows do.\nWhen ``recurse=True``, ``summary[\"Image\"]`` includes images from\nnested child datasets, matching what a subsequent page-mode call\nwith the same ``recurse`` value will return.\n\nReturns:\n    Summary: ``{\"summary\": {<tname>: count, ...},\n    \"total\": N, \"tables\": [...]}``. Page (preflight):\n    ``{\"element_table\", \"total_count\", \"entities_fetched\": False,\n    \"action_required\": \"...\"}``. Page (rows):\n    ``{\"element_table\", \"rows\": [...], \"returned_count\": N,\n    \"truncated\": bool, \"next_after_rid\": <last-rid> | null}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.list_dataset_members``.\n\nExample:\n    Summary: ``{\"summary\": {\"Image\": 50, \"Subject\": 10}, \"total\": 60,\n    \"tables\": [\"Image\", \"Subject\"]}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page. Page mode only.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to inspect.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "element_table": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Table name to drill into; ``None`` for summary.",
+            "title": "Element Table"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max rows per page (default 100, max 1000). Page mode only.",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count for the table.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "recurse": {
+            "default": false,
+            "description": "If True, include members from nested child datasets.",
+            "title": "Recurse",
+            "type": "boolean"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional dataset version to query.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_list_dataset_membersArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_dataset_relations": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Walk a dataset's nesting hierarchy in either direction.\n\nPagination here is simpler than the standard preflight contract:\nthere is no ``preflight_count`` and the response carries no\n``next_after_rid``. To page a single-direction walk, pass the\nRID of the last relation in the previous page as ``after_rid``;\na ``*_truncated: true`` flag tells you another page exists.\n\nReturns:\n    JSON string with the requested keys present:\n    ``{\"parents\": [<dataset summary>], \"children\": [<dataset summary>],\n    \"parents_truncated\": bool, \"children_truncated\": bool,\n    \"warning\": str | omitted}``.\n    ``parents`` / ``parents_truncated`` are omitted when\n    ``direction=\"children\"``; vice versa for ``children``.\n    ``warning`` appears only when ``after_rid`` was supplied with\n    ``direction=\"both\"``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.list_dataset_parents`` /\n        ``list_dataset_children``.\n\nExample:\n    ``{\"parents\": [{\"rid\": \"1-PAR\", ...}], \"children\": []}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID cursor; skip relations with RID <= after_rid. Single-direction only -- ignored (with a ``warning``) when ``direction=\"both\"``.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset whose relations to list.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "direction": {
+            "default": "both",
+            "description": "Which side(s) to walk: ``\"parents\"``, ``\"children\"``, or ``\"both\"``.",
+            "enum": [
+              "parents",
+              "children",
+              "both"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max relations per side (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "recurse": {
+            "default": false,
+            "description": "If True, also include indirect ancestors/descendants.",
+            "title": "Recurse",
+            "type": "boolean"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional dataset version to query.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_list_dataset_relationsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_datasets": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Browse all datasets in the catalog with optional pagination.\n\n[Cold-start orientation -- WORKAROUND pending deriva-mcp-core's\nplugin-contributed server-instructions hook. When that lands,\nremove this whole bracketed block (this docstring and any other\ntool that grew one); the same content will be advertised once at\nserver-init time via the ``instructions=`` field instead of being\nduplicated on every client schema fetch. See CLAUDE.md\n\"Cross-Repo Sync\" section for the upstream change.]\n\nDerivaML's five core abstractions:\n  Dataset    -- versioned collection of catalog rows (typed via\n                ``Dataset_Type`` vocabulary; has an element-type\n                spec, may include assets).\n  Workflow   -- versioned reference to code (URL + git commit);\n                content-addressed, typed via ``Workflow_Type``.\n  Execution  -- one run of a Workflow against input Datasets,\n                producing output Datasets / Features / Assets.\n  Feature    -- typed per-row annotation produced by an\n                Execution (e.g. a per-image label, a per-execution\n                scalar metric).\n  Asset      -- file uploaded to hatrac with provenance link to\n                the producing Execution.\n\nProvenance principle: every Dataset / Feature / Asset row points\nat the Execution that produced it. Create the Execution BEFORE\nwriting outputs. Traverse with ``deriva_ml_get_lineage``.\n\nVocabularies: extend with ``add_term(schema=\"deriva-ml\",\ntable=\"<Vocab>\", ...)`` -- do NOT create new vocabulary tables\nfor ML domain concepts.\n\nFull guide prompts (fetch via MCP ``prompts/get``):\n  ``deriva_ml_concepts`` -- the conceptual frame above in full.\n  ``deriva_ml_getting_started`` -- the (hostname, catalog_id)\n    call rule, pagination contract, resource-vs-tool discovery,\n    and workflow-to-execution-to-outputs chain.\n\nPAGINATION CONTRACT (two-step):\n  1. Call with ``preflight_count=True`` -- returns ``total_count``,\n     no rows.\n  2. If ``total_count > limit``, call again with\n     ``after_rid=<last RID>`` from the prior page to advance the\n     cursor. Repeat until ``truncated`` is False.\n\nNEWEST / MOST RECENT: pass ``sort=True`` for newest-first\n(record-creation-time descending); add ``limit=1`` for \"the\nsingle newest\". Five tools take ``sort=``:\n``deriva_ml_list_datasets``, ``deriva_ml_list_workflows``,\n``deriva_ml_list_executions``,\n``deriva_ml_find_workflow_executions``, and\n``deriva_ml_find_dataset_executions``. Do NOT hand-roll an RCT\nsort with ``query_attribute`` -- the typed list tools carry the\nflag. (Features and assets are not date-sortable; for newest\nfeature VALUE per record use\n``deriva_ml_list_feature_values(selector=\"newest\")``.)\n\n[End cold-start block.]\n\nReturns:\n    Preflight:\n    ``{\"total_count\": N, \"entities_fetched\": False, \"action_required\": \"...\"}``.\n    Page: ``{\"datasets\": [{\"rid\", \"description\", \"dataset_types\",\n    \"current_version\"}, ...], \"count\": N, \"truncated\": bool,\n    \"next_after_rid\": <last-rid> | null}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.find_datasets``.\n\nExample:\n    ``{\"datasets\": [{\"rid\": \"1-AAAA\", \"description\": \"...\",\n    \"dataset_types\": [\"Training\"], \"current_version\": \"1.0.0\"}, ...],\n    \"count\": 100, \"truncated\": true, \"next_after_rid\": \"1-CDEF\"}``",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional ``Dataset_Type`` term. When set, only datasets tagged with this type are returned (structured filter -- prefer this over fuzzy ``rag_search`` when the user names a type). Combine with a later ``rag_search`` for \"Training datasets matching <description text>\".",
+            "title": "Dataset Type"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "include_deleted": {
+            "default": false,
+            "description": "Include soft-deleted datasets if True.",
+            "title": "Include Deleted",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max datasets per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "sort": {
+            "default": false,
+            "description": "If True, return results newest-first by record creation time. Recommended for \"show me the most recent datasets\" queries. Default False preserves the stable RID-ascending order used for cursor pagination.",
+            "title": "Sort",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_list_datasetsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_execution_children": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List nested executions of a parent.\n\nUsed by parameter-sweep / multirun parent executions to surface\ntheir children. ``recurse=True`` walks the whole subtree.\n\nNo pagination: child counts are typically small (tens, not\nthousands). If a real catalog needs paginated children, we'll\nadd it then.\n\nReturns:\n    JSON string ``{\"parent_rid\", \"recurse\", \"count\",\n    \"children\": [<summary>, ...]}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.lookup_execution`` or\n        ``ExecutionRecord.list_execution_children``.\n\nExample:\n    ``{\"parent_rid\": \"1-PARENT\", \"recurse\": false, \"count\": 2,\n    \"children\": [{\"rid\": \"1-CHILD-A\", ...}, {\"rid\": \"1-CHILD-B\",\n    ...}]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "execution_rid": {
+            "description": "The RID of the parent execution.",
+            "title": "Execution Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "recurse": {
+            "default": false,
+            "description": "If True, include all descendants, not just direct children.",
+            "title": "Recurse",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "execution_rid"
+        ],
+        "title": "deriva_ml_list_execution_childrenArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_execution_parents": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "List parent executions of a child.\n\nSymmetric to ``deriva_ml_list_execution_children``. ``recurse=True`` walks\nthe whole ancestry chain.\n\nReturns:\n    JSON string ``{\"child_rid\", \"recurse\", \"count\",\n    \"parents\": [<summary>, ...]}``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.lookup_execution`` or\n        ``ExecutionRecord.list_execution_parents``.\n\nExample:\n    ``{\"child_rid\": \"1-CHILD\", \"recurse\": false, \"count\": 1,\n    \"parents\": [{\"rid\": \"1-PARENT\", ...}]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "execution_rid": {
+            "description": "The RID of the child execution.",
+            "title": "Execution Rid",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "recurse": {
+            "default": false,
+            "description": "If True, include all ancestors, not just direct parents.",
+            "title": "Recurse",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "execution_rid"
+        ],
+        "title": "deriva_ml_list_execution_parentsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_executions": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Browse executions in the catalog, optionally filtered by workflow, workflow type, status, or dataset.\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.\n\nReturns:\n    Page: ``{\"executions\": [...], \"count\",\n    \"truncated\", \"next_after_rid\"}``. Preflight: ``{\"total_count\",\n    \"entities_fetched\": False, \"action_required\"}``. When a\n    dataset filter is active, each execution row additionally\n    carries ``dataset_role`` and ``dataset_version``.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.find_executions`` or\n        ``ExecutionStatus`` parsing.\n\nExample:\n    ``{\"executions\": [{\"rid\": \"1-EXEC\", \"workflow_rid\": \"1-WF\",\n    \"status\": \"Stopped\", \"description\": \"...\", \"start_time\": \"...\",\n    \"stop_time\": \"...\", \"duration\": \"...\"}], \"count\": 1,\n    \"truncated\": false, \"next_after_rid\": null}``",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set (a Dataset RID), restrict to executions that used this dataset. Each returned row gains a ``dataset_role`` (``\"input\"`` / ``\"output\"``) and a nullable ``dataset_version``. For the dataset-centric intent, prefer ``deriva_ml_find_dataset_executions``; this parameter exists so the general browse tool can reach the same query. When ``dataset`` is omitted, the response shape is unchanged (no dataset keys).",
+            "title": "Dataset"
+          },
+          "dataset_role": {
+            "default": "any",
+            "description": "``\"input\"`` (executions that consumed the dataset), ``\"output\"`` (executions that produced the dataset version), or ``\"any\"`` (both). Only consulted when ``dataset`` is set.",
+            "enum": [
+              "input",
+              "output",
+              "any"
+            ],
+            "title": "Dataset Role",
+            "type": "string"
+          },
+          "dataset_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set (with ``dataset``), pin the query to this dataset version via a ``DatasetSpec``; otherwise the bare RID resolves to the current/live state.",
+            "title": "Dataset Version"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max executions per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "sort": {
+            "default": false,
+            "description": "If True, return results newest-first by record creation time. Recommended for \"show me the most recent runs\" queries. Default False preserves the stable RID-ascending order used for cursor pagination.",
+            "title": "Sort",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, restrict to one ``ExecutionStatus`` value (e.g. ``\"Running\"``, ``\"Uploaded\"``).",
+            "title": "Status"
+          },
+          "workflow_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, return only executions of this workflow (by RID). Combines with the other filters; every filter that is set must match.",
+            "title": "Workflow Rid"
+          },
+          "workflow_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, return executions of workflows whose ``Workflow_Type`` vocabulary term matches this string (e.g. ``\"Model_Training\"``, ``\"Inference\"``). Enables cross-workflow queries (\"show me every Training execution\") without enumerating workflows first.",
+            "title": "Workflow Type"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_list_executionsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_feature_values": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Query feature values for a (table, feature_name).\n\nOptionally collapses values via a selector and/or scopes the\nquery to a single dataset's members.\n\nUSE THIS (not a raw ``query_attribute`` read of the feature\ntable) for \"what labels / scores does X have\" questions. A\nfeature table interleaves ground truth AND every model's\npredictions -- one row per (record, execution) for every run\nthat ever wrote the feature -- so a raw read returns the layers\nindistinguishably mixed. The selectors and filters below\n(``newest``, ``majority_vote``, ``by_workflow``,\n``execution_rids=...``) exist precisely to pick the annotation\nlayer you mean; raw queries are the fallback for shapes this\ntool can't express, not the opening move.\n\nSelectors:\n\n- ``none`` -- return all matching records (multiple per target).\n- ``newest`` -- per target, keep the record with the most recent\n  row-creation time (RCT). ``latest`` is an exact alias of\n  ``newest``; ``first`` keeps the EARLIEST record instead.\n- ``majority_vote`` -- collapse by most common value.\n- ``by_workflow`` -- filter to records from one workflow.\n  Requires ``selector_workflow``.\n- ``by_execution`` -- filter to records from one execution.\n  Requires ``selector_execution_rid``.\n\nCOMPARE-RUNS RECIPE: to compare a metric across N known runs in\none round-trip, pass ``execution_rids=[ridA, ridB, ...]`` (no\nselector) -- the response carries one row per (record,\nexecution), so group client-side by the ``Execution`` column.\nDiscover the run RIDs first via ``deriva_ml_find_experiments``\nor ``deriva_ml_list_executions``. Metrics stored as JSONL asset\nfiles (not features) are downloaded in local Python instead.\n\nExactly one selector strategy applies per call: ``selector`` is a\nsingle value. Supply ``selector_workflow`` ONLY with\n``selector=\"by_workflow\"`` and ``selector_execution_rid`` ONLY with\n``selector=\"by_execution\"`` -- the two companion args are not\ncombinable with each other or with the time-based selectors, and a\ncompanion arg passed against a non-matching selector is ignored.\nCustom callable selectors are Python-API-only (not available here).\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.\n\nReturns:\n    Page: ``{\"records\": [<model_dump>, ...], \"count\",\n    \"truncated\", \"next_after_rid\"}``. Preflight:\n    ``{\"total_count\", \"entities_fetched\": False,\n    \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``feature_values``.\n    DerivaMLMaterializeLimitExceeded: When the result set\n        exceeds ``max_results``. Translated to\n        ``{\"error\": \"...\"}`` on the wire.\n\nExample:\n    ``{\"records\": [{\"RID\": \"1-AAAA\", \"Quality_Type\": \"good\", ...}],\n    \"count\": 1, \"truncated\": false, \"next_after_rid\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Last RID from previous page.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, scope the query to one dataset's members.",
+            "title": "Dataset Rid"
+          },
+          "execution_rids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional filter -- when set, only feature rows whose ``Execution`` value is in this list are materialized. Forwarded server-side to deriva-ml's ``feature_values(execution_rids=...)``. Lets compare- runs workflows fetch values across N executions in a single catalog round-trip rather than N sequential queries. Empty list short-circuits to no rows.",
+            "title": "Execution Rids"
+          },
+          "feature_name": {
+            "description": "Name of the feature to query.",
+            "title": "Feature Name",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max records per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_results": {
+            "default": 50000,
+            "description": "Cap on rows materialized into memory before pagination (default 50000). Returns ``{\"error\": \"...\"}`` if the result set exceeds the cap; the error message names the cap and suggests passing ``execution_rids=`` to narrow. Increase if you have a catalog where 50K is too tight; decrease if the LLM runs in a memory-constrained environment.",
+            "title": "Max Results",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the materialized count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "selector": {
+            "default": "none",
+            "description": "Selector strategy. See above for semantics.",
+            "enum": [
+              "none",
+              "newest",
+              "first",
+              "latest",
+              "majority_vote",
+              "by_workflow",
+              "by_execution"
+            ],
+            "title": "Selector",
+            "type": "string"
+          },
+          "selector_execution_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Execution RID (required for ``selector=\"by_execution\"``).",
+            "title": "Selector Execution Rid"
+          },
+          "selector_workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Workflow name (required for ``selector=\"by_workflow\"``).",
+            "title": "Selector Workflow"
+          },
+          "table": {
+            "description": "Target table the feature is defined on.",
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "table",
+          "feature_name"
+        ],
+        "title": "deriva_ml_list_feature_valuesArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_features": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Discover features defined on a table (or across the catalog).\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.\n\nReturns:\n    Page: ``{\"features\": [{\"feature_name\",\n    \"target_table\", \"feature_table\", \"term_columns\",\n    \"asset_columns\", \"value_columns\"}, ...], \"count\",\n    \"truncated\", \"next_after_rid\"}``. Preflight:\n    ``{\"total_count\", \"entities_fetched\": False,\n    \"action_required\"}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.find_features``.\n\nExample:\n    ``{\"features\": [{\"feature_name\": \"Quality\", \"target_table\":\n    \"Image\", \"feature_table\": \"Execution_Image_Quality\",\n    \"term_columns\": [\"Quality_Type\"], \"asset_columns\": [],\n    \"value_columns\": []}], \"count\": 1, \"truncated\": false,\n    \"next_after_rid\": null}``",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Cursor from the previous page: pass its ``next_after_rid`` back verbatim. Despite the name it is a ``feature_table`` name, not a RID; rows with ``feature_table <= after_rid`` are skipped.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max features per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only the total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "If set, filter to features on this target table. If None, return all features in the catalog.",
+            "title": "Table"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_list_featuresArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_list_workflows": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Browse all workflows registered in the catalog.\n\nSee ``deriva_ml_getting_started`` (PAGINATION CONTRACT) for the two-step pagination flow.\n\nReturns:\n    Preflight:\n    ``{\"total_count\": N, \"entities_fetched\": False, \"action_required\": \"...\"}``.\n    Page: ``{\"workflows\": [{\"rid\", \"name\", \"url\", \"checksum\",\n    \"version\", \"workflow_type\", \"description\"}, ...], \"count\": N,\n    \"truncated\": bool, \"next_after_rid\": <last-rid> | null}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated from\n        ``deriva_ml.DerivaML.find_workflows``.\n\nExample:\n    ``{\"workflows\": [{\"rid\": \"1-WF\", \"name\": \"MyPipeline\",\n    \"url\": \"https://github.com/example/repo\", \"checksum\": \"abc123\",\n    \"version\": \"1.0.0\", \"workflow_type\": [\"Model_Training\"],\n    \"description\": \"\"}], \"count\": 1, \"truncated\": false,\n    \"next_after_rid\": null}``",
+      "inputSchema": {
+        "properties": {
+          "after_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "RID of last row from previous page to advance cursor.",
+            "title": "After Rid"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Max workflows per page (default 100, max 1000).",
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "preflight_count": {
+            "default": false,
+            "description": "If True, return only total count.",
+            "title": "Preflight Count",
+            "type": "boolean"
+          },
+          "sort": {
+            "default": false,
+            "description": "If True, return results newest-first by record creation time. Recommended for \"show me the most recent workflows\" queries. Default False preserves the stable RID-ascending order used for cursor pagination.",
+            "title": "Sort",
+            "type": "boolean"
+          },
+          "workflow_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional ``Workflow_Type`` term. When set, only workflows tagged with this type are returned (structured filter -- prefer this over fuzzy ``rag_search`` when the user names a type). Combine with a later ``rag_search`` for \"Model_Training workflows matching <description text>\".",
+            "title": "Workflow Type"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_list_workflowsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_lookup_asset": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Read the full bundled detail for one asset by RID.\n\nReturns the per-asset summary plus the list of executions\nassociated with the asset (with role where the underlying API\nexposes it). Same shape as the\n``deriva://catalog/{h}/{c}/deriva-ml/asset/{rid}`` resource -- the two\nshare an internal helper so the payloads cannot drift.\n\n``asset_types`` field note: execution-linked assets carry an\nauto-assigned ``Input_File`` or ``Output_File`` tag alongside\nany caller-supplied content tags (per the deriva-ml\n``Asset_Role`` contract; see ``deriva_ml_concepts``). The\n``executions`` list separately surfaces the ``Input`` /\n``Output`` role as a field on each execution link.\n\nExecutions semantics (issue #41). The ``executions`` list is\nbest-effort: an error inside the executions lookup does not\nabort the rest of the detail. But the failure is now\nsurfaced via ``executions_error`` rather than swallowed:\n\n- ``executions: []`` with ``executions_error: null`` means the\n  asset has no execution links (including the case where the\n  asset table has no Execution association at all).\n- ``executions: []`` with ``executions_error: \"<exc>\"`` means\n  the lookup failed. Re-run, or inspect ``Execution_Asset_Execution``\n  directly to confirm.\n\nReturns:\n    JSON string ``{\"rid\", \"filename\", \"length\", \"md5\", \"url\",\n    \"description\", \"asset_table\", \"asset_types\", \"executions\":\n    [{\"rid\", \"asset_role\"}, ...], \"executions_error\": str|null}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``deriva_ml.DerivaML.lookup_asset`` (e.g. the RID\n        is not an asset, or no such RID).\n\nExample:\n    ``{\"rid\": \"1-AAAA\", \"filename\": \"scan.png\", \"length\":\n    12345, \"md5\": \"abc\", \"url\": \"/hatrac/...\",\n    \"description\": \"MRI scan\", \"asset_table\": \"Image\",\n    \"asset_types\": [\"Training_Data\"], \"executions\": [{\"rid\":\n    \"1-EXEC\", \"asset_role\": \"Output\"}], \"executions_error\": null}``.",
+      "inputSchema": {
+        "properties": {
+          "asset_rid": {
+            "description": "The RID of the asset to look up.",
+            "title": "Asset Rid",
+            "type": "string"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "asset_rid"
+        ],
+        "title": "deriva_ml_lookup_assetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_lookup_provenance": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Compute the full provenance closure behind an artifact.\n\nWhere ``deriva_ml_get_lineage`` walks one producing-execution\nchain as a tree, this walks the TRANSITIVE CLOSURE: every\nexecution found is itself expanded, so the result answers\n\"everything that contributed to X\". It follows only\nschema-recorded facts. Anything the walk could not resolve\n(unpinned inputs, unrecorded dataset origins, the\nunknown-provenance sentinel, failed scans, ...) is reported as\na typed entry in ``gaps`` rather than silently dropped.\n\nEach execution carries one or more ``arcs`` -- the reasons it\nis in the closure: ``root`` (the artifact or its direct\nproducer), ``consumption`` (produced an input a member\nconsumed), ``version_authorship`` (authored a walked dataset\nversion), ``member_binding`` (bound feature values onto a\nwalked dataset's members; ``evidence`` lists the feature\ngroups), ``member_production`` (produced an asset member of a\nwalked dataset). Arcs are an unranked set: there is no single\n\"main\" reason.\n\nChoosing between the provenance tools:\n\n- one producing chain, as a tree -> ``deriva_ml_get_lineage``\n- everything that contributed, with gaps -> this tool\n- only who annotated one dataset's members ->\n  ``deriva_ml_find_feature_producers``\n- forward (\"what consumed X?\") ->\n  ``deriva_ml_find_executions_consuming``\n\nCost: the ``member_binding`` scans dominate. For a fast\nstructural pass, pass ``arcs=[\"consumption\",\n\"version_authorship\", \"member_production\"]`` -- no binding scan\nis issued. ``root`` is always included.\n\nReturns:\n    JSON string of the ProvenanceClosure: ``{\"root\": {...},\n    \"executions\": {<rid>: {\"execution\": {...}, \"arcs\": [...]}},\n    \"datasets\": {<rid>: {\"rid\", \"description\", \"versions\":\n    {<version>: {...}}}}, \"assets\": {<rid>: {\"asset\": {...},\n    \"producers\": [...], \"consumed_by\": [...]}}, \"gaps\": [{\"kind\",\n    \"subject_rid\", \"detail\"}], \"executions_visited\",\n    \"datasets_visited\", \"traversal_complete\", \"cap_hit\"}``.\n    ``traversal_complete`` is about the caps only; an empty\n    ``gaps`` list is the separate \"fully resolved\" signal.\n\nRaises:\n    DerivaMLValidationError: Wrapped as ``{\"error\": ...}`` when\n        ``version`` is given for a non-Dataset root or is not a\n        recorded version, or ``max_executions`` < 1.\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` when\n        ``rid`` does not exist or is not provenance-shaped.\n\nExample:\n    ``{\"root\": {\"rid\": \"2-MODEL\", \"type\": \"Asset\", ...},\n    \"executions\": {\"1-TRAIN\": {\"execution\": {\"rid\": \"1-TRAIN\",\n    ...}, \"arcs\": [{\"kind\": \"root\", \"depth\": 0, ...}]}, ...},\n    \"datasets\": {...}, \"assets\": {...}, \"gaps\": [{\"kind\":\n    \"unpinned_input\", \"subject_rid\": \"1-TRAIN\", \"detail\":\n    \"...\"}], \"executions_visited\": 4, \"datasets_visited\": 2,\n    \"traversal_complete\": true, \"cap_hit\": false}``",
+      "inputSchema": {
+        "properties": {
+          "arcs": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "root",
+                    "consumption",
+                    "version_authorship",
+                    "member_binding",
+                    "member_production"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Closure legs to walk; ``None`` (default) walks all of them. ``root`` is always added. Excluding ``consumption`` narrows what is RECORDED, not what is traversed.",
+            "title": "Arcs"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "max_executions": {
+            "default": 500,
+            "description": "Defensive cap on distinct executions expanded (default 500; must be >= 1). Dataset versions are capped at 4x this. When either cap is hit, ``traversal_complete`` is False (``cap_hit`` True) and the partial closure is returned.",
+            "title": "Max Executions",
+            "type": "integer"
+          },
+          "rid": {
+            "description": "RID of any Dataset, Asset, Feature value, or Execution. Workflow RIDs are not provenance-shaped and produce an error.",
+            "title": "Rid",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Dataset roots only -- the closure of ``dataset@version``. Must be a recorded version of the dataset. ``None`` (default) resolves to the latest recorded version, echoed in ``root.version``. Passing it for a non-Dataset root is an error.",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "rid"
+        ],
+        "title": "deriva_ml_lookup_provenanceArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_multirun_status": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Status counts across all executions of one workflow, in one call.\n\nThe \"is the sweep done?\" question for multirun experiments:\ninstead of paginating ``deriva_ml_list_executions`` and counting\nclient-side, this aggregates the ``Status`` column server-side\nand returns one small summary. Null catalog statuses are counted\nunder ``\"Created\"``, matching ``deriva_ml_get_execution``'s read\ncontract.\n\nReturns:\n    JSON string ``{\"workflow_rid\", \"counts\": {<status>: N, ...},\n    \"total\"}``. ``total == 0`` with empty ``counts`` means the\n    workflow has no executions yet.\n\nRaises:\n    DerivaMLException: Wrapped as ``{\"error\": ...}`` when\n        ``workflow_rid`` is not a workflow.\n\nExample:\n    ``{\"workflow_rid\": \"1-WF01\", \"counts\": {\"Uploaded\": 18,\n    \"Running\": 2, \"Failed\": 1}, \"total\": 21}``",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "workflow_rid": {
+            "description": "RID of the workflow to summarize.",
+            "title": "Workflow Rid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "workflow_rid"
+        ],
+        "title": "deriva_ml_multirun_statusArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_primer": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Load DerivaML agent guidelines and the manifest of available guides.\n\nCall this FIRST when working with DerivaML in a catalog, before any\n``deriva_ml_*`` tool or ``deriva://...deriva-ml/...`` resource. Returns\nthe conceptual frame, the operating contract (hostname/catalog rule,\npagination, error envelope), and a one-line manifest of on-demand\nguides. Call once per session; the content does not change.\n\nReturns:\n    The primer text (plain ASCII).\n\nExample:\n    >>> deriva_ml_primer()  # doctest: +SKIP\n    '=== DERIVA-ML AGENT GUIDELINES ===\\n...'",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "default": "",
+            "description": "Optional catalog id. Advisory only, as above.",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "default": "",
+            "description": "Optional Deriva server hostname. Advisory only -- the primer content is static and does not vary by catalog.",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "title": "deriva_ml_primerArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_reindex_rows": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Refresh the calling user's per-user RAG sources for this catalog.\n\nv1.3's surgical per-RID re-indexing handles freshness for the\ncalling user's OWN mutations. This tool is the bridge for\n**cross-user freshness**: when another user (or a non-MCP\nclient like Chaise) has mutated catalog state the calling user\ncan see, those changes don't appear in the calling user's\nper-user RAG sources until the user explicitly resyncs.\n\nTwo modes:\n\n- ``target=None`` (default): refresh ALL of the calling user's\n  per-user sources for this catalog (datasets + workflows +\n  executions). The bigger hammer; LLM-friendly default for\n  \"I think my view is stale, refresh everything.\"\n\n- ``target=\"<table>:<rid>\"``: refresh just one source.\n  ``<table>`` is one of ``dataset`` / ``workflow`` /\n  ``execution``; ``<rid>`` is the row's RID. For when the\n  caller knows exactly which row is stale.\n\n``mutates=False`` because the call does not change catalog\nstate -- it only refreshes the RAG vector store. No audit\nemission on success or failure (cache refresh, not catalog\nmutation).\n\nBest-effort throughout: per-RID failures during a resync are\nlogged and swallowed; the response reports the count of\nsources successfully refreshed per table. A partial success\n(e.g. dataset 5/6 refreshed because one raised) is still a\nsuccess-shape response.\n\nWHEN TO USE THIS TOOL. ``deriva_ml_getting_started``'s\ncross-user freshness section explains the trigger conditions.\nCommon cases: collaborative curation (another user just\nreleased a dataset visible to you); cross-client edits (a\ncolleague just renamed an execution via Chaise); or a generic\n\"I'm not sure my RAG view is current\" hedge before a\nconsequential ``rag_search``.\n\nReturns:\n    ``{\"reindexed\": {\"dataset\": N, \"workflow\": M, \"execution\": K}}``\n    -- counts of sources successfully refreshed per table.\n    For ``target=\"<table>:<rid>\"`` mode, only the targeted\n    table's count is non-zero.\n\nRaises:\n    ValueError: If ``target`` is malformed (not\n        ``\"<table>:<rid>\"`` shape, or ``<table>`` not in\n        ``dataset`` / ``workflow`` / ``execution``). Wrapped\n        as ``{\"error\": ...}``.\n\nExample:\n    Refresh everything (most common pattern)::\n\n        deriva_ml_reindex_rows(hostname=\"myhost\", catalog_id=\"1\")\n\n    Surgical refresh of one dataset::\n\n        deriva_ml_reindex_rows(\n            hostname=\"myhost\",\n            catalog_id=\"1\",\n            target=\"dataset:1-AAAA\",\n        )",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional ``\"<table>:<rid>\"`` selector. ``None`` (default) refreshes all of the calling user's per-user sources.",
+            "title": "Target"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_reindex_rowsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_reindex_vocabularies": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Force re-index of vocabulary tables in the RAG vector store.\n\nUse after adding/removing terms via core's ``add_term`` /\n``delete_term`` tools (which don't fire any framework lifecycle\nhook -- tracked upstream as deriva-mcp-core#3). The\n``deriva_ml_getting_started`` prompt's discovery section\nexplains when to call this.\n\n``mutates=False`` because the call does not change catalog\nstate -- the audit log treats cache refreshes as reads, so no\naudit row is emitted on success or failure.\n\nReturns:\n    ``{\"reindexed\": {qname: term_count, ...}}``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, propagated\n        from ``ml.model.find_vocabularies`` /\n        ``ml.list_vocabulary_terms`` if catalog access itself\n        fails. Per-vocab failures during a successful pass are\n        swallowed and logged; they do not appear in the\n        response.\n\nExample:\n    Re-index all vocabs after adding a Tissue_Type term::\n\n        deriva_ml_reindex_vocabularies(hostname=\"myhost\", catalog_id=\"1\")\n\n    Re-index only the Dataset_Type vocab::\n\n        deriva_ml_reindex_vocabularies(\n            hostname=\"myhost\",\n            catalog_id=\"1\",\n            vocab=\"deriva-ml.Dataset_Type\",\n        )",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "vocab": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional vocab qname (``\"schema.table\"``). If ``None``, re-indexes all vocabularies in the catalog.",
+            "title": "Vocab"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id"
+        ],
+        "title": "deriva_ml_reindex_vocabulariesArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_release_dataset": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Promote a dataset's dev period to a released version.\n\nPer ADR-0003 (deriva-ml 1.34+), ``release`` is the only operation\nthat produces a released ``Dataset_Version`` row. Member-mutation\noperations (``deriva_ml_add_dataset_members``,\n``deriva_ml_delete_dataset_members``) flip the dataset to a dev\nversion (``<last_release>.post1.devN``); call this tool afterward\nto mint a stable, citable released version.\n\nPromotes the existing dev row in place: rewrites ``Version`` to\nthe released label, stamps ``Snapshot`` with the catalog snapshot\nat release time, replaces ``Description`` with release notes, and\nsets the row's ``Execution`` link to the supplied execution RID\n(or ``NULL`` if none). Bumping a higher-order release segment\nresets lower-order segments to zero.\n\nReturns:\n    JSON string ``{\"status\": \"released\", \"dataset_rid\",\n    \"previous_version\", \"new_version\", \"bump\"}``.\n    ``previous_version`` is the dev label that was promoted\n    (e.g. ``\"0.4.0.post1.dev3\"``); ``new_version`` is the\n    released label (e.g. ``\"0.5.0\"``).\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.release``. Most\n        common: the dataset has no dev period to promote (call\n        ``deriva_ml_add_dataset_members`` first, or call the\n        ``deriva_ml.Dataset.mark_dev`` Python API to declare a\n        dev period for a no-op release).\n\nExample:\n    ``{\"status\": \"released\", \"dataset_rid\": \"1-AAAA\",\n    \"previous_version\": \"0.4.0.post1.dev3\",\n    \"new_version\": \"0.5.0\", \"bump\": \"minor\"}``.",
+      "inputSchema": {
+        "properties": {
+          "bump": {
+            "default": "minor",
+            "description": "Which release segment to advance from the last released version (``\"minor\"`` is the common case; ``\"major\"`` for schema-breaking changes; ``\"patch\"`` for small clean-ups).",
+            "enum": [
+              "major",
+              "minor",
+              "patch"
+            ],
+            "title": "Bump",
+            "type": "string"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to release.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "description": "Release notes. **Replaces** the dev row's accumulated description, not appended.",
+            "title": "Description",
+            "type": "string"
+          },
+          "execution_rid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional execution RID to attribute the release to. Stored on the released row's ``Execution`` link.",
+            "title": "Execution Rid"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_release_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_update_asset": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Update an asset's metadata (asset_type tags and/or description).\n\nCuration tool: pass only the fields you want to change. Both\narguments are optional; at least one must be non-None.\n\nFor ``asset_types``: set-style. Pass the desired final list of\nAsset_Type term names; the tool fetches the current types and\ncomputes the diff (add the terms in the new list that aren't\nin the current set; remove the terms in the current set that\naren't in the new list). The two sets of mutations go through\n``Asset.add_asset_type`` / ``Asset.remove_asset_type`` (one\ncatalog round-trip per term).\n\nFor ``description``: free-form text overwrite of the asset\nrow's ``Description`` column. As of deriva-ml v1.38.0, the\n``Asset.description`` setter is write-through (assigning the\nproperty performs the catalog write and the in-memory mirror\nin one call); this tool delegates to that setter.\n\nReturns:\n    JSON string ``{\"status\": \"updated\", \"asset_rid\",\n    \"updated_fields\": [...]}``. ``updated_fields`` is the list\n    of field names actually written.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.lookup_asset``,\n        ``Asset.add_asset_type`` / ``remove_asset_type``, or\n        the ``description`` setter's catalog write (e.g. unknown\n        Asset_Type term, missing asset RID, read-only catalog).\n\nExample:\n    ``{\"status\": \"updated\", \"asset_rid\": \"1-AAAA\",\n    \"updated_fields\": [\"asset_types\", \"description\"]}``.",
+      "inputSchema": {
+        "properties": {
+          "asset_rid": {
+            "description": "The RID of the asset to update.",
+            "title": "Asset Rid",
+            "type": "string"
+          },
+          "asset_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Desired final list of Asset_Type term names. ``None`` leaves types unchanged.",
+            "title": "Asset Types"
+          },
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "New description text. ``None`` leaves the description unchanged.",
+            "title": "Description"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "asset_rid"
+        ],
+        "title": "deriva_ml_update_assetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_update_dataset": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Update dataset metadata (types and/or description).\n\nCuration tool: pass only the fields you want to change. Both\narguments are optional; at least one must be non-None.\n\nFor ``dataset_types``: set-style. Pass the desired final list\nof Dataset_Type term names; the tool fetches the current types\nand computes the diff (add the terms in the new list that\naren't in the current set; remove the terms in the current set\nthat aren't in the new list). Adds happen before removes.\n\nFor ``description``: free-form text overwrite of the dataset\nrow's ``Description`` column. As of deriva-ml v1.38.0, the\n``Dataset.description`` setter is write-through (assigning the\nproperty performs the catalog write and the in-memory mirror\nin one call); this tool delegates to that setter.\n\nThis tool follows the curation pattern shared with\n``update_workflow`` / ``update_asset``: a single per-entity\nupdate tool with only-the-changed-fields semantics.\n\nReturns:\n    JSON string ``{\"status\": \"updated\", \"dataset_rid\",\n    \"updated_fields\": [...], \"dataset_types\", \"added\",\n    \"removed\", \"new_version\"}``. ``dataset_types`` / ``added``\n    / ``removed`` are ALWAYS present -- ``null`` when only the\n    description was edited. ``new_version`` is the dataset's\n    version after the update. Per ADR-0003, a type edit lands\n    the dataset on a DEV version (``<release>.post1.devN``),\n    not a released bump -- call ``deriva_ml_release_dataset`` afterward\n    to promote the change to a released snapshot.\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.dataset.dataset.Dataset.add_dataset_types``\n        / ``remove_dataset_type`` (e.g. unknown vocabulary\n        term) or the ``description`` setter's catalog write\n        (e.g. read-only catalog).\n\nExample:\n    ``{\"status\": \"updated\", \"dataset_rid\": \"1-AAAA\",\n    \"updated_fields\": [\"dataset_types\", \"description\"],\n    \"dataset_types\": [\"Training\", \"Validation\"],\n    \"added\": [\"Validation\"], \"removed\": [],\n    \"new_version\": \"1.3.0.post1.dev2\"}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "dataset_rid": {
+            "description": "The RID of the dataset to update.",
+            "title": "Dataset Rid",
+            "type": "string"
+          },
+          "dataset_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Desired final list of Dataset_Type term names. ``None`` leaves types unchanged.",
+            "title": "Dataset Types"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "New description text. ``None`` leaves the description unchanged.",
+            "title": "Description"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "dataset_rid"
+        ],
+        "title": "deriva_ml_update_datasetArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_update_workflow": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Update a workflow's description and/or workflow_type tags.\n\nPass ``None`` to leave a field unchanged. At least one of\n``description`` or ``workflow_type`` must be non-None. The\nunderlying ``Workflow`` object is catalog-bound, so setting\n``wf.description`` / ``wf.workflow_type`` writes back to the\ncatalog directly via the Workflow's __setattr__ hook.\n\nReturns:\n    JSON string ``{\"status\": \"updated\", \"workflow_rid\",\n    \"updated_fields\": [...]}``. ``updated_fields`` is the list of\n    field names that were actually written.\n\nAudit notes:\n    The audit row always carries a ``workflow_type`` field\n    (``None`` when the caller didn't pass one) for searchability\n    \u2014 operators querying audits by workflow_type tag find every\n    mutation that touched the field, including the no-change\n    calls. ``description`` is NEVER in the audit (free text).\n\nRaises:\n    RuntimeError: Wrapped, propagated from\n        ``deriva_ml.DerivaML.lookup_workflow`` or the Workflow\n        __setattr__ catalog-write hook (e.g. unknown\n        workflow_type term, read-only catalog snapshot).\n\nExample:\n    ``{\"status\": \"updated\", \"workflow_rid\": \"1-WF\",\n    \"updated_fields\": [\"description\", \"workflow_type\"]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "New description text. None leaves unchanged.",
+            "title": "Description"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "workflow_rid": {
+            "description": "The RID of the workflow to update.",
+            "title": "Workflow Rid",
+            "type": "string"
+          },
+          "workflow_type": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "New list of workflow_type tag terms. None leaves unchanged. Empty list is rejected (callers should pass None for \"no change\", not ``[]``).",
+            "title": "Workflow Type"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "workflow_rid"
+        ],
+        "title": "deriva_ml_update_workflowArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_validate_config_file": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Validate every spec constructor in a hydra-zen config file against the catalog.\n\nParses the file via AST (no execution) and validates each\n``DatasetSpecConfig`` / ``AssetSpecConfig`` / ``Workflow`` /\n``DerivaMLConfig`` call. AST-only -- the file is never\nexecuted -- so the surface is safe to point at arbitrary\nuser code in ``src/configs/``.\n\nUse case: a one-shot pre-flight gate before running an\nexperiment, OR after a release lands, to confirm every RID\nin the config file still resolves and pins a released\nversion.\n\nv0.5.0: the ``file_path=`` parameter was removed. The MCP\nserver's filesystem view does not match the caller's, so a\npath read on the server side was always going to be wrong for\nany deployment other than single-machine localhost. Pass the\nfile contents as a string instead; the server writes a temp\nfile for the AST walker and cleans up on exit.\n\nReturns:\n    JSON string of a ``ConfigValidationReport``:\n    ``{\"file_count\", \"entry_count\", \"all_valid\", \"results\":\n    [...], \"parse_errors\": [...]}``. Each result carries the\n    parsed entry (file, line, kind, rid, version), a valid\n    flag, a reasons list, and helpful detail like\n    ``available_versions`` for ``version_not_found``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}`` for I/O errors\n        writing the temp file.\n\nExample:\n    ``{\"file_count\": 1, \"entry_count\": 4, \"all_valid\": false,\n    \"results\": [{\"entry\": {\"file\": \"src/configs/datasets.py\",\n    \"line\": 14, \"entry_kind\": \"DatasetSpecConfig\", \"rid\":\n    \"2-B4C8\", \"version\": \"9.9.9\", ...}, \"valid\": false,\n    \"reasons\": [\"version_not_found\"], \"available_versions\":\n    [\"0.4.0\", \"0.3.0\"]}, ...], \"parse_errors\": []}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "file_contents": {
+            "description": "The file as a string. The validator writes the contents to a temp file (cleaned up immediately) so the AST walker (which takes a path) can consume it.",
+            "title": "File Contents",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "file_contents"
+        ],
+        "title": "deriva_ml_validate_config_fileArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_validate_dataset_specs": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Validate a list of ``(RID, version)`` dataset specs against the catalog.\n\nCheap metadata-only pre-flight: confirms each spec's RID exists,\npoints at a Dataset, and the named version exists. Returns\nper-spec results so the caller can present a fix-this-list\nrather than \"config invalid, good luck.\"\n\nUse case: editing ``src/configs/datasets.py`` and want to\nconfirm specific RID+version pairs resolve before saving.\nFor full pre-flight including assets and workflow, use\n``deriva_ml_validate_execution_configuration``. For a heavier\ncheck that exercises the actual bag-download path (catches\nFK-traversal timeouts etc.), run an Execution with\n``dry_run=True`` -- but expect minutes-to-hours of cost (see\nderiva-ml ADR-0002).\n\nReturns:\n    JSON string of the ``DatasetSpecValidationReport``:\n    ``{\"all_valid\": bool, \"results\": [...]}``. Each result\n    carries ``{rid, version, valid, reason?, available_versions?,\n    dataset_name?, resolved_version?, warning?}``. Failure\n    ``reason`` is one of: ``rid_not_found``, ``not_a_dataset``,\n    ``version_not_found``.\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, e.g. on a\n        Pydantic validation error if ``specs`` items can't be\n        coerced to ``DatasetSpec``.\n\nExample:\n    ``{\"all_valid\": false, \"results\": [{\"rid\": \"1-ABCD\",\n    \"version\": \"1.0.0\", \"valid\": true, \"dataset_name\":\n    \"Training set\"}, {\"rid\": \"2-XYZW\", \"version\": \"9.9.9\",\n    \"valid\": false, \"reason\": \"version_not_found\",\n    \"available_versions\": [\"1.0.0\", \"1.1.0\"]}]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          },
+          "specs": {
+            "description": "List of dataset specs. Each item is either a ``DatasetSpec`` shorthand (a bare RID string) or a dict with ``rid`` and ``version`` keys (matching ``DatasetSpec`` constructor kwargs). Coerced to ``DatasetSpec`` before validation.",
+            "items": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "title": "Specs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "specs"
+        ],
+        "title": "deriva_ml_validate_dataset_specsArguments",
+        "type": "object"
+      }
+    },
+    "deriva_ml_validate_execution_configuration": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Validate a full ``ExecutionConfiguration`` against the catalog.\n\nThe cheap, metadata-only pre-flight gate before\n``deriva-ml-run``. Walks the config's ``datasets`` and\n``assets`` lists, validates the workflow, and reports per-spec\nresults plus cross-spec issues (duplicate RIDs across specs,\nversion conflicts on the same dataset, role conflicts on the\nsame asset).\n\n**Why this exists separately from ``dry_run=True``.** Setting\n``dry_run=True`` on an Execution does validate the config -- by\nactually downloading every dataset bag and materializing every\nasset, which can take minutes-to-hours and several GB of\nbandwidth. ``validate_execution_configuration`` is the cheap\nalternative for fast iteration: O(N) metadata round-trips,\n~hundreds of milliseconds for typical configs, no\n``Execution`` row created. See deriva-ml ADR-0002 for the full\nrationale.\n\nReturns:\n    JSON string of the ``ExecutionConfigurationValidationReport``:\n    ``{\"all_valid\": bool, \"dataset_results\": [...],\n    \"asset_results\": [...], \"workflow_result\": {...} | null,\n    \"cross_spec_issues\": [...]}``. Each per-spec result has\n    its own structured failure reason; cross-spec issues use\n    reasons ``duplicate_rid``, ``version_conflict``, or\n    ``role_conflict``. ``workflow_result`` is null when the\n    config has no workflow (partial config; the user is\n    still building it).\n\nRaises:\n    RuntimeError: Wrapped as ``{\"error\": ...}``, e.g. on a\n        Pydantic validation error if ``config`` cannot be\n        coerced to ``ExecutionConfiguration``.\n\nExample:\n    ``{\"all_valid\": false, \"dataset_results\": [...],\n    \"asset_results\": [...], \"workflow_result\": {\"rid\":\n    \"1-WFLW\", \"valid\": true}, \"cross_spec_issues\":\n    [{\"reason\": \"duplicate_rid\", \"rid\": \"1-DUPL\",\n    \"spec_lists\": [\"datasets\", \"datasets\"]}]}``.",
+      "inputSchema": {
+        "properties": {
+          "catalog_id": {
+            "description": "Catalog ID string (e.g. \"1\").",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": true,
+            "description": "An ``ExecutionConfiguration`` shorthand dict with keys matching the ``ExecutionConfiguration`` constructor: ``workflow`` (RID string or dict), ``datasets`` (list of ``DatasetSpec`` shorthands), ``assets`` (list of ``AssetSpec`` shorthands), and the other config fields. Coerced to ``ExecutionConfiguration`` before validation.",
+            "title": "Config",
+            "type": "object"
+          },
+          "hostname": {
+            "description": "Deriva server host, no scheme (e.g. \"localhost\").",
+            "title": "Hostname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname",
+          "catalog_id",
+          "config"
+        ],
+        "title": "deriva_ml_validate_execution_configurationArguments",
+        "type": "object"
+      }
+    }
+  }
+}

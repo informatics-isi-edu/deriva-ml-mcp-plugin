@@ -70,6 +70,7 @@ from deriva_ml.core.exceptions import NoAssociationException
 # failure-path emission inside ``_error_envelope``).
 from deriva_ml_mcp_plugin._helpers import (
     _MAX_LIMIT,
+    PageLimit,
     _error_envelope,
     _paginate,
     _read_rid,
@@ -243,7 +244,7 @@ def register(ctx: PluginContext) -> None:
         hostname: str,
         catalog_id: str,
         asset_table: str,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
     ) -> str:
@@ -349,7 +350,7 @@ def register(ctx: PluginContext) -> None:
         catalog_id: str,
         asset_type: str | None = None,
         asset_table: str | None = None,
-        limit: int = 100,
+        limit: PageLimit = 100,
         after_rid: str | None = None,
         preflight_count: bool = False,
     ) -> str:
