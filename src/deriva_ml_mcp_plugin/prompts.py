@@ -714,14 +714,20 @@ for the wire name.
                   URL + checksum + workflow_type). Verbs: list / get /
                   find_workflow_by_url / create / update.
 
-    execution  -- 10 tools (read-only). A single run of a workflow
+    execution  -- 12 tools (read-only). A single run of a workflow
                   against datasets and assets. The MCP surface for
                   executions is observational only: list / get /
                   find_workflow_executions / find_dataset_executions /
                   list_execution_children /
                   list_execution_parents / find_experiments /
-                  get_lineage / find_executions_consuming /
-                  multirun_status. ``find_executions_consuming`` is
+                  get_lineage / lookup_provenance /
+                  find_feature_producers / find_executions_consuming /
+                  multirun_status. ``get_lineage`` is one producing
+                  chain as a tree; ``lookup_provenance`` is the full
+                  closure ("everything that contributed to X", with
+                  typed gaps); ``find_feature_producers`` is the
+                  feature leg alone ("who annotated this dataset's
+                  members?"). ``find_executions_consuming`` is
                   forward lineage ("what consumed this dataset/asset?"
                   -- the "safe to delete?" check); ``multirun_status``
                   aggregates status counts across one workflow's
@@ -820,6 +826,9 @@ The full read-only resource family:
     deriva://catalog/{h}/{c}/deriva-ml/lineage-forward/{rid}
                                                  -- forward lineage: executions that CONSUMED
                                                     this Dataset/asset (empty = safe to delete)
+    deriva://catalog/{h}/{c}/deriva-ml/provenance/{rid}
+                                                 -- full provenance closure: every contributing
+                                                    execution, with arcs and typed gaps
     deriva://catalog/{h}/{c}/deriva-ml/workflow/{rid}/multirun-status
                                                  -- status counts across one workflow's
                                                     executions ("is the sweep done?")
@@ -868,6 +877,7 @@ resource cannot express (status, workflow, deleted-only, etc.).
     deriva://catalog/{h}/{c}/deriva-ml/asset/{rid}                (no list tool -- one-RID only)
     deriva://catalog/{h}/{c}/deriva-ml/lineage/{rid}              deriva_ml_get_lineage
     deriva://catalog/{h}/{c}/deriva-ml/lineage-forward/{rid}      deriva_ml_find_executions_consuming
+    deriva://catalog/{h}/{c}/deriva-ml/provenance/{rid}           deriva_ml_lookup_provenance
     deriva://catalog/{h}/{c}/deriva-ml/workflow/{rid}/multirun-status  deriva_ml_multirun_status
     deriva://catalog/{h}/{c}/deriva-ml/vocabularies/{schema}      list_vocabulary_terms (core; per-table)
 
@@ -957,6 +967,11 @@ COMMON TASKS -> WHERE TO LOOK
     "upload / fetch a file"        exe.asset_file_path / exe.download_asset
                                    (local); rag_search "asset upload download"
     "which runs used dataset X?"   find_dataset_executions / get_lineage
+    "everything that contributed   lookup_provenance (full closure + gaps;
+     to X?"                        arcs=[...] without member_binding for a
+                                   fast structural pass)
+    "who annotated / labeled       find_feature_producers (dataset_rid=,
+     this dataset?"                optional version= for as-of-release)
     "newest / most recent /        Pass sort=True (newest-first by RCT)
      latest dataset|workflow|      to the typed list tool. Five tools
      execution"                    take it: list_datasets, list_workflows,

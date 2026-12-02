@@ -30,6 +30,7 @@ Resources registered:
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/execution/{execution_rid}
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage/{rid}
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/lineage-forward/{rid}
+    deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/workflow/{workflow_rid}/multirun-status
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/features/{table_name}
     deriva://catalog/{hostname}/{catalog_id}/deriva-ml/asset/{asset_rid}
@@ -88,6 +89,7 @@ from deriva_ml_mcp_plugin.tools.execution import (
     _get_execution_detail_impl,
     _get_lineage_impl,
     _list_executions_impl,
+    _lookup_provenance_impl,
     _multirun_status_impl,
 )
 from deriva_ml_mcp_plugin.tools.feature import _list_features_impl
@@ -683,6 +685,37 @@ def register(ctx: PluginContext) -> None:
             return _error_envelope(
                 exc,
                 operation="resource_ml_lineage",
+                hostname=hostname,
+                catalog_id=catalog_id,
+                audit=False,
+            )
+
+    @ctx.resource("deriva://catalog/{hostname}/{catalog_id}/deriva-ml/provenance/{rid}")
+    async def ml_provenance(hostname: str, catalog_id: str, rid: str) -> str:
+        """Full provenance closure behind any artifact (Dataset, Asset,
+        Feature value, or Execution).
+
+        Same shape as the ``deriva_ml_lookup_provenance`` tool -- the
+        resource and tool share an internal helper so the two cannot
+        drift. Where ``lineage/{rid}`` is one producing chain as a
+        tree, this is the transitive closure: every contributing
+        execution with the arcs that explain it, plus typed ``gaps``.
+
+        Resource form has no ``version`` / ``max_executions`` / ``arcs``
+        overrides; callers needing those (a historical dataset version,
+        or the cheaper structural pass without binding scans) should
+        use the tool. The resource walks every arc of the latest
+        version with the default ``max_executions=500`` cap.
+        """
+        try:
+            with deriva_call():
+                ml = await asyncio.to_thread(_pkg.get_ml, hostname, catalog_id)
+                payload = await asyncio.to_thread(_lookup_provenance_impl, ml, rid, None, 500, None)
+            return payload.model_dump_json(by_alias=True)
+        except Exception as exc:  # noqa: BLE001
+            return _error_envelope(
+                exc,
+                operation="resource_ml_provenance",
                 hostname=hostname,
                 catalog_id=catalog_id,
                 audit=False,

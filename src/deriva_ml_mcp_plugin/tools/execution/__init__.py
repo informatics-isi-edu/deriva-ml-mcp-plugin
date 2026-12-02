@@ -48,7 +48,7 @@ Public surface:
 - ``get_ml`` -- same patch-target rationale; the
   ``deriva_ml_mcp_plugin.tools.execution.get_ml`` patch in ``test_execution.py``
   must keep redirecting through this re-export.
-- The three ``_*_impl`` helpers re-exported from ``read.py`` so
+- The ``_*_impl`` helpers re-exported from ``read.py`` so
   ``from deriva_ml_mcp_plugin.tools.execution import _list_executions_impl, ...``
   (used by ``resources/ml.py`` and ``resources/rag.py``) keeps
   resolving identically.
@@ -84,6 +84,7 @@ from deriva_ml_mcp_plugin.tools.execution.read import (
     _get_execution_detail_impl,
     _get_lineage_impl,
     _list_executions_impl,
+    _lookup_provenance_impl,
     _multirun_status_impl,
     _summarize_execution,
 )
@@ -100,6 +101,7 @@ __all__ = [
     "_get_execution_detail_impl",
     "_get_lineage_impl",
     "_list_executions_impl",
+    "_lookup_provenance_impl",
     "_multirun_status_impl",
     "_summarize_execution",
 ]

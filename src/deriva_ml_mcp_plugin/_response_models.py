@@ -707,6 +707,44 @@ class MultirunStatusResponse(BaseModel):
     total: int
 
 
+class FeatureProducerEntry(BaseModel):
+    """One ``(execution, feature, element)`` binding group on a dataset.
+
+    Wire mirror of ``deriva_ml.feature.FeatureProducerRecord``
+    (constructed via ``model_dump()`` so library-side field additions
+    fail loudly under ``extra="forbid"``). ``execution_rid`` is ``None``
+    when the feature values carry no ``Execution`` -- a provenance gap,
+    reported rather than dropped.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_rid: str | None = None
+    feature_name: str
+    element_type: str
+    value_count: int
+
+
+class FeatureProducersResponse(BaseModel):
+    """Response for ``deriva_ml_find_feature_producers``.
+
+    ``version`` echoes the request (``null`` = evaluated against the
+    live catalog). ``count == 0`` with an empty ``producers`` list means
+    no member of the dataset has feature bindings -- a normal answer,
+    not an error. ``truncated`` is True when the library returned more
+    than ``_MAX_LIMIT`` groups and only the first ``_MAX_LIMIT`` are
+    included.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_rid: str
+    version: str | None = None
+    count: int
+    truncated: bool
+    producers: list[FeatureProducerEntry]
+
+
 # ---------------------------------------------------------------------------
 # Feature response models
 # ---------------------------------------------------------------------------
