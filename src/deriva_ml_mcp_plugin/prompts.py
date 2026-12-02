@@ -197,7 +197,7 @@ DERIVA-ML DOMAIN OBJECTS, NOT AS RAW TABLES.
              ``deriva_ml_list_assets``, ``deriva_ml_lookup_asset``,
              ``deriva_ml_update_asset``. Browse asset tables by schema
              via the ``deriva-ml/assets/{schema}`` resource. For asset bytes, hand off to
-             local Python via the user's environment (``ml.download_asset``,
+             local Python via the user's environment (``exe.download_asset``,
              ``exe.asset_file_path()``).
 
 USE DIRECT ATTRIBUTE ACCESS ON THESE DOMAIN OBJECTS

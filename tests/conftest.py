@@ -23,7 +23,7 @@ import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from deriva_mcp_core.plugin.api import PluginContext, _set_plugin_context
@@ -60,11 +60,36 @@ def ctx(capturing_mcp):
 
 @pytest.fixture()
 def mock_ml():
-    """A MagicMock standing in for a DerivaML instance.
+    """An autospec'd mock standing in for a DerivaML instance.
 
+    ``create_autospec`` restricts the mock to attributes the real
+    ``DerivaML`` class defines and checks call signatures, so a tool that
+    calls a renamed or removed library method fails here instead of
+    passing against a permissive ``MagicMock``. Attributes ``DerivaML``
+    assigns per instance (not visible on the class) are added explicitly.
     Per-test setup configures return values for the methods being exercised.
+
+    Returns:
+        The mock ``DerivaML`` instance.
+
+    Example:
+        >>> def test_x(mock_ml):  # doctest: +SKIP
+        ...     mock_ml.find_datasets.return_value = []
     """
-    return MagicMock()
+    from deriva_ml import DerivaML
+
+    ml = create_autospec(DerivaML, instance=True)
+    for attr in (
+        "model",
+        "ml_schema",
+        "domain_schemas",
+        "default_schema",
+        "catalog_id",
+        "host_name",
+        "working_dir",
+    ):
+        setattr(ml, attr, MagicMock())
+    return ml
 
 
 # ---------------------------------------------------------------------------

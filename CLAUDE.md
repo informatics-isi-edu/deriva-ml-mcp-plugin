@@ -433,6 +433,26 @@ the plugin through a real MCP server:
   protocol-level rejections via `mcp.call_raw(...).isError`.
 - `DERIVA_ML_ALLOW_DIRTY` is set by the session fixture, so no env var is
   needed on the command line.
+- **What "real server" means here:** the integration suite drives the real
+  core server and MCP protocol in-process (memory transport, credentials
+  from `~/.deriva/credential.json`). It does not cover the deployed
+  container's HTTP transport, OAuth, or packaging.
+
+Where each concern is tested:
+
+| Concern | Test |
+|---|---|
+| Prompts / static resources as a client sees them (`list_prompts`, `get_prompt`, `deriva://deriva-ml/*`, primer tool == prompt == resource, primer manifest names real core prompts) | `test_integration_prompts.py` |
+| Model-facing text names only real tools, resource URIs, and `ml.`/`exe.`/`ml.model.` library methods | `test_tooling.py` (unit) |
+| Every catalog-scoped resource reads real data, and equals its tool twin (dual-mode policy); new resources must be added to its case table | `test_integration_resource_parity.py` |
+| Write tools composed end to end (dataset, vocabulary + feature, asset table) | `test_integration_lifecycle.py` (`writable_catalog`: reset + features, then marked dirty) |
+| Read tools against the demo hierarchy (executions, relations, feature values, config helpers) | `test_integration_reads.py` |
+
+`mock_ml` is `create_autospec(DerivaML, instance=True)`: calling a method
+the real class lacks fails the unit test. Attributes `DerivaML` sets per
+instance (`model`, `ml_schema`, ...) are added in the fixture; add more
+there if a tool starts using one. Catalog resets keep vocabulary terms, so
+write tests use term names unique to the test.
 - Never hard-code real RIDs; take them from the fixtures (e.g. the
   `DatasetDescription` from `catalog_with_datasets`).
 

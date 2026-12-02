@@ -248,7 +248,41 @@ class McpTestClient:
         Example:
             >>> out = await mcp.read(f"deriva://catalog/{h}/{c}/deriva-ml/workflows")  # doctest: +SKIP
         """
+        return json.loads(await self.read_text(uri))
+
+    async def read_text(self, uri: str) -> str:
+        """Read a resource and return its raw text (for non-JSON resources).
+
+        Args:
+            uri: Concrete resource URI.
+
+        Returns:
+            The resource's text content.
+
+        Example:
+            >>> text = await mcp.read_text("deriva://deriva-ml/primer")  # doctest: +SKIP
+        """
         from pydantic import AnyUrl
 
         result = await self.session.read_resource(AnyUrl(uri))
-        return json.loads(result.contents[0].text)
+        return result.contents[0].text
+
+    async def tool_text(self, tool: str, /, **arguments: Any) -> str:
+        """Call a tool that returns plain text and return that text.
+
+        Args:
+            tool: Tool name (positional-only).
+            **arguments: Tool arguments (JSON-serializable).
+
+        Returns:
+            The text content of the result.
+
+        Raises:
+            AssertionError: If the server returned a protocol-level error.
+
+        Example:
+            >>> body = await mcp.tool_text("deriva_ml_primer")  # doctest: +SKIP
+        """
+        result = await self.call_raw(tool, **arguments)
+        assert not result.isError, f"{tool} protocol error: {result.content}"
+        return result.content[0].text

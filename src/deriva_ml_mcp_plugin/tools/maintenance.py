@@ -90,7 +90,7 @@ def register(ctx: PluginContext) -> None:
 
         Raises:
             RuntimeError: Wrapped as ``{"error": ...}``, propagated
-                from ``ml.find_vocabularies`` /
+                from ``ml.model.find_vocabularies`` /
                 ``ml.list_vocabulary_terms`` if catalog access itself
                 fails. Per-vocab failures during a successful pass are
                 swallowed and logged; they do not appear in the

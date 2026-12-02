@@ -174,3 +174,126 @@ def test_model_facing_text_names_only_real_tools_and_prompts(ctx, capturing_mcp)
                 continue
             unknown.add(token)
     assert not unknown, f"model-facing text names nonexistent tools: {sorted(unknown)}"
+
+
+def _model_facing_texts(capturing_mcp) -> list[str]:
+    """Return every tool description and prompt body the plugin serves.
+
+    Args:
+        capturing_mcp: A ``_CapturingMCP`` that ``register(ctx)`` has filled.
+
+    Returns:
+        Tool descriptions followed by rendered prompt bodies.
+
+    Example:
+        >>> register(ctx)  # doctest: +SKIP
+        >>> texts = _model_facing_texts(capturing_mcp)  # doctest: +SKIP
+    """
+    texts = [kw["description"] for kw in capturing_mcp.tool_kwargs.values()]
+    texts += [fn() for fn in capturing_mcp.prompts.values()]
+    return texts
+
+
+def _is_placeholder(segment: str) -> bool:
+    """Return whether a URI path segment is a ``{name}`` or ``<name>`` slot.
+
+    Args:
+        segment: One ``/``-separated piece of a URI.
+
+    Returns:
+        True for ``{rid}`` / ``<kind>`` style segments.
+
+    Example:
+        >>> _is_placeholder("{rid}"), _is_placeholder("datasets")
+        (True, False)
+    """
+    return (segment.startswith("{") and segment.endswith("}")) or (
+        segment.startswith("<") and segment.endswith(">")
+    )
+
+
+def _uri_matches_template(uri: str, template: str) -> bool:
+    """Return whether a URI quoted in model-facing text fits a registered template.
+
+    The first two segments after ``deriva://catalog/`` (host, catalog) are
+    free in both. Elsewhere a literal segment must equal the template's
+    literal or fill one of its placeholders; a placeholder in the quoted
+    URI may only stand where the template has a placeholder.
+
+    Args:
+        uri: A ``deriva://`` URI as written in a docstring or prompt.
+        template: A registered resource URI template.
+
+    Returns:
+        True when ``uri`` names that resource.
+
+    Example:
+        >>> _uri_matches_template(
+        ...     "deriva://catalog/{h}/{c}/deriva-ml/dataset/{rid}",
+        ...     "deriva://catalog/{hostname}/{catalog_id}/deriva-ml/dataset/{dataset_rid}",
+        ... )
+        True
+    """
+    got = uri.removeprefix("deriva://").split("/")
+    want = template.removeprefix("deriva://").split("/")
+    if len(got) != len(want):
+        return False
+    for i, (g, w) in enumerate(zip(got, want, strict=True)):
+        if want[0] == "catalog" and i in (1, 2):
+            continue
+        if _is_placeholder(w):
+            continue
+        if g != w:
+            return False
+    return True
+
+
+def test_model_facing_text_names_only_real_resources(ctx, capturing_mcp) -> None:
+    """Every concrete ``deriva-ml`` resource URI quoted in a tool description
+    or prompt body matches a registered resource (a renamed resource would
+    otherwise leave the model reading a URI that 404s). Deliberately generic
+    forms -- ``...``, ``<kind>`` or a bare ``.../deriva-ml/`` prefix -- are
+    skipped."""
+    register(ctx)
+    templates = list(capturing_mcp.resources)
+    stale = set()
+    for text in _model_facing_texts(capturing_mcp):
+        for uri in re.findall(r"deriva://[^\s`'\")\]]+", text):
+            uri = uri.rstrip(",.;:")
+            if "deriva-ml" not in uri or "..." in uri or "<kind>" in uri or uri.endswith("/"):
+                continue
+            if not any(_uri_matches_template(uri, t) for t in templates):
+                stale.add(uri)
+    assert not stale, f"model-facing text quotes unregistered resources: {sorted(stale)}"
+
+
+def test_model_facing_text_names_only_real_library_methods(ctx, capturing_mcp) -> None:
+    """``ml.<name>`` / ``exe.<name>`` (and ``ml.model.<name>``) references
+    that prompts and tool descriptions point the model at exist on
+    ``DerivaML`` / ``Execution`` / ``DerivaModel``. Guards against advice
+    such as ``ml.download_asset`` (it lives on ``Execution``) surviving a
+    deriva-ml API change."""
+    from deriva_ml import DerivaML
+    from deriva_ml.execution.execution import Execution
+    from deriva_ml.model.catalog import DerivaModel
+
+    register(ctx)
+    owners = {"ml": DerivaML, "exe": Execution}
+    # Attributes assigned in __init__ (or by properties set at connect time)
+    # rather than defined on the class; ``model`` is walked into.
+    instance_attrs = {
+        "ml": {"catalog_id", "host_name", "ml_schema", "domain_schemas", "working_dir"}
+    }
+    missing = set()
+    for text in _model_facing_texts(capturing_mcp):
+        for prefix, chain in re.findall(r"(?<![\w.-])(ml|exe)((?:\.[a-zA-Z_]\w*)+)", text):
+            names = chain.lstrip(".").split(".")
+            if prefix == "ml" and names[0] == "model":
+                owner, names = DerivaModel, names[1:2]
+            else:
+                owner, names = owners[prefix], names[:1]
+            if names and names[0] in instance_attrs.get(prefix, set()) and owner is not DerivaModel:
+                continue
+            if names and not hasattr(owner, names[0]):
+                missing.add(f"{prefix}{chain}")
+    assert not missing, f"model-facing text names nonexistent library methods: {sorted(missing)}"
