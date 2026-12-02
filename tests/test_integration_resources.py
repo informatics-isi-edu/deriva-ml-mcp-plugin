@@ -17,7 +17,11 @@ The demo catalog is created with ``populate=False``,
 ``create_features=False``, ``create_datasets=False`` (see
 ``conftest.py:demo_catalog``), so list endpoints are expected to
 return zero rows and detail endpoints called with a clearly-fake RID
-are expected to return an ``error`` envelope. The ``registries``
+are expected to return an ``error`` envelope. The one exception is the
+provenance contract's seeded sentinels (deriva-ml >= 1.51.5): every
+new catalog carries an "Unknown Provenance" Workflow and its
+unknown-provenance Execution, so ``ml/workflows`` and
+``ml/executions`` each list exactly that one row. The ``registries``
 snapshot still returns all four vocabulary keys; the ones the demo
 schema seeds (e.g. ``Workflow_Type``, ``Execution_Status``) come back
 populated, the ones it doesn't (``Dataset_Type``, ``Asset_Type``)
@@ -157,38 +161,71 @@ async def test_resource_ml_datasets_empty_catalog(
     assert out["next_after_rid"] is None
 
 
-async def test_resource_ml_workflows_empty_catalog(
+def _provenance_sentinel_rids(hostname: str, catalog_id: str) -> tuple[str, str]:
+    """Return the seeded unknown-provenance ``(workflow_rid, execution_rid)``.
+
+    Every catalog created by deriva-ml >= 1.51.5 is seeded with these two
+    sentinel rows (the provenance contract, deriva-ml #339). The
+    Execution RID comes from deriva-ml's public accessor; the Workflow
+    is that execution's workflow, so no name or checksum matching is
+    needed.
+
+    Args:
+        hostname: Deriva host.
+        catalog_id: Catalog id.
+
+    Returns:
+        The sentinel Workflow RID and sentinel Execution RID.
+
+    Example:
+        >>> _provenance_sentinel_rids("localhost", "42")  # doctest: +SKIP
+        ('3R6', '3RA')
+    """
+    from deriva_ml import DerivaML
+
+    ml = DerivaML(hostname, catalog_id)
+    execution_rid = ml.unknown_provenance_execution_rid_or_none()
+    assert execution_rid, "fresh catalog should carry the unknown-provenance sentinel"
+    return ml.lookup_execution(execution_rid).workflow_rid, execution_rid
+
+
+async def test_resource_ml_workflows_fresh_catalog_lists_only_sentinel(
     demo_catalog: tuple[str, str],
     integration_resources: _CapturingMCP,
 ) -> None:
-    """``ml/workflows`` on an empty catalog returns an empty page envelope."""
+    """``ml/workflows`` on a fresh catalog lists only the seeded
+    unknown-provenance Workflow."""
     hostname, catalog_id = demo_catalog
+    sentinel_workflow, _ = _provenance_sentinel_rids(hostname, catalog_id)
     out = json.loads(
         await integration_resources.resources[_WORKFLOWS_URI](
             hostname=hostname, catalog_id=catalog_id
         )
     )
     assert out.get("error") is None, f"resource returned error: {out}"
-    assert out["workflows"] == []
-    assert out["count"] == 0
+    assert [w["rid"] for w in out["workflows"]] == [sentinel_workflow]
+    assert out["count"] == 1
     assert out["truncated"] is False
     assert out["next_after_rid"] is None
 
 
-async def test_resource_ml_executions_empty_catalog(
+async def test_resource_ml_executions_fresh_catalog_lists_only_sentinel(
     demo_catalog: tuple[str, str],
     integration_resources: _CapturingMCP,
 ) -> None:
-    """``ml/executions`` on an empty catalog returns an empty page envelope."""
+    """``ml/executions`` on a fresh catalog lists only the seeded
+    unknown-provenance Execution, which runs the sentinel Workflow."""
     hostname, catalog_id = demo_catalog
+    sentinel_workflow, sentinel_execution = _provenance_sentinel_rids(hostname, catalog_id)
     out = json.loads(
         await integration_resources.resources[_EXECUTIONS_URI](
             hostname=hostname, catalog_id=catalog_id
         )
     )
     assert out.get("error") is None, f"resource returned error: {out}"
-    assert out["executions"] == []
-    assert out["count"] == 0
+    assert [e["rid"] for e in out["executions"]] == [sentinel_execution]
+    assert out["executions"][0]["workflow_rid"] == sentinel_workflow
+    assert out["count"] == 1
     assert out["truncated"] is False
     assert out["next_after_rid"] is None
 
