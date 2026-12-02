@@ -1779,9 +1779,10 @@ def register(ctx: PluginContext) -> None:
                 evaluates against the live catalog -- everyone who has
                 EVER annotated these members. A version evaluates
                 against that version's catalog snapshot -- only the
-                bindings that existed when the version was cut. Caveat:
-                if the version row has no recorded snapshot, deriva-ml
-                currently evaluates against the live catalog instead
+                bindings that existed when the version was cut. An
+                unreleased dev version (``<release>.post1.devN``) has
+                no snapshot until ``deriva_ml_release_dataset``, so it
+                evaluates against the live catalog
                 (``deriva_ml_lookup_provenance`` reports the same case
                 as a ``snapshot_chain_break`` gap).
 
