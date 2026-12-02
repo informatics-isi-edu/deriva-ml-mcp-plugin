@@ -84,8 +84,8 @@ server-side-cache framing.
 ## References
 
 - deriva-ml cache-introspection API: deriva-ml PRs #286, #289, #290
-  (v1.46.x); spec at
-  `deriva-ml/docs/superpowers/specs/2026-06-11-cache-introspection-design.md`.
+  (v1.46.x); decision recorded in deriva-ml ADR-0012,
+  `deriva-ml/docs/adr/0012-dataset-bag-reachability-format-and-cache.md`.
 - The rejected design (for the record of what was considered): a
   five-resource + three-tool mirror with catalog-scoped URIs; its
   spec was withdrawn unmerged from this repo on 2026-06-11.
