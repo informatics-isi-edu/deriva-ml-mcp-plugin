@@ -46,8 +46,10 @@ dependencies = [
     # surface the v0.7.0 wrappers call directly: create_asset_table
     # (deriva-ml #292), find_datasets_referencing /
     # find_features_referencing (#294), find_executions_consuming /
-    # multirun_status_summary (#296).
-    "deriva-ml>=1.47,<2.0",
+    # multirun_status_summary (#296). Raised to >=1.62 for the provenance
+    # read surface: find_feature_producers (deriva-ml #370/#385, v1.58) and
+    # lookup_provenance (#383, v1.62).
+    "deriva-ml>=1.62,<2.0",
     # NOTE: this plugin deliberately does NOT pin `deriva` (deriva-py).
     # deriva-ml pins its own deriva-py via an immutable commit SHA (as of
     # deriva-ml v1.54.0; it was a `@deriva-ml` branch before), and
@@ -117,12 +119,12 @@ packages = ["src/deriva_ml_mcp_plugin"]
 # which is why the [project.dependencies] pin -- not this override -- was the
 # thing that broke the container and had to be removed).
 override-dependencies = [
-    # Lockstep with deriva-ml's deriva-py pin. deriva-ml 1.54.1 (#354,
-    # "pyproject packaging migration") moved its deriva-py pin to
-    # c93e71e (the deriva-py deriva-ml-branch tip); advance this to
-    # match on every deriva-ml bump that changes the pin, or local
-    # `uv sync` fails with conflicting URLs for `deriva`.
-    "deriva @ git+https://github.com/informatics-isi-edu/deriva-py@c93e71e480e2ef501ed58077e5fff3705bcdb5a1",
+    # Lockstep with deriva-ml's deriva-py pin. deriva-ml 1.54.3 (#358)
+    # moved its deriva-py pin to 0913e84 (bag mirror all-NULL
+    # unique-column fix); advance this to match on every deriva-ml bump
+    # that changes the pin, or local `uv sync` fails with conflicting
+    # URLs for `deriva`.
+    "deriva @ git+https://github.com/informatics-isi-edu/deriva-py@0913e84959f34129c7d502c8416b72ad140c9924",
 ]
 
 [tool.uv.sources]
